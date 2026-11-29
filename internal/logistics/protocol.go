@@ -31,9 +31,11 @@ const (
 	codeInvalidOrder    = "66002"
 	codeNotFound        = "66004"
 	codeCannotCancel    = "60009"
-	reasonNoRider       = "008"
-	reasonLate          = "007"
-	reasonUndelivered   = "013"
+	reasonNoRider       = "101"
+	reasonBuyerNotFound = "126"
+	reasonBuyerRefused  = "127"
+	reasonWrongAddress  = "128"
+	reasonCannotDeliver = "130"
 )
 
 type requestContext struct {

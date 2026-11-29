@@ -52,9 +52,10 @@
     "Order-delivered": "Delivered",
     "Cancelled": "Delivery cancelled",
     "RTO-Initiated": "Returning to the sender",
-    "RTO-Delivered": "Returned to the sender"
+    "RTO-Delivered": "Returned to the sender",
+    "RTO-Disposed": "Parcel disposed of"
   };
-  const finished = ["ride_completed", "cancelled", "stale", "Order-delivered", "Cancelled", "RTO-Delivered"];
+  const finished = ["ride_completed", "cancelled", "stale", "Order-delivered", "Cancelled", "RTO-Delivered", "RTO-Disposed"];
   const token = location.pathname.split("/").filter(Boolean).pop();
   const $ = id => document.getElementById(id);
   const map = window.L ? L.map("map").setView([22.6, 79], 5) : null;

@@ -3,6 +3,7 @@ package logistics
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/omni/ride/internal/platform/config"
@@ -49,10 +50,14 @@ func (s *Service) returnCharge(delivery float64) float64 {
 	return math.Round(delivery*s.cfg.ReturnPercent) / 100
 }
 
+// ourFault are the reasons for which the contract puts the cost on the logistics provider: a rider never
+// assigned, late pickup or delivery, or rider behaviour. "007" is the older code for a late delivery.
+var ourFault = []string{"153", "154", "156", "175", "007"}
+
 // cancellationCharge is what a buyer owes for cancelling at this point: nothing before a rider is assigned or
 // when we are late, the delivery fee afterwards, and the return as well once the goods have been collected.
 func (s *Service) cancellationCharge(state string, fee float64, reason string) (delivery, back float64) {
-	if state == stateSearching || reason == reasonLate {
+	if state == stateSearching || slices.Contains(ourFault, reason) {
 		return 0, 0
 	}
 	if collected(state) {

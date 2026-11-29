@@ -13,6 +13,7 @@ const (
 	stateCancelled      = "Cancelled"
 	stateReturning      = "RTO-Initiated"
 	stateReturned       = "RTO-Delivered"
+	stateDisposed       = "RTO-Disposed"
 
 	fulfillReturnState = "RTO"
 )
@@ -24,7 +25,7 @@ var moves = map[string][]string{
 	statePickedUp:       {stateOutForDelivery},
 	stateOutForDelivery: {stateAtDelivery, stateReturning},
 	stateAtDelivery:     {stateDelivered, stateReturning},
-	stateReturning:      {stateReturned},
+	stateReturning:      {stateReturned, stateDisposed},
 }
 
 func canMove(from, to string) bool { return slices.Contains(moves[from], to) }
@@ -38,7 +39,7 @@ func orderState(state string, cancelled bool) string {
 	switch {
 	case cancelled:
 		return "Cancelled"
-	case state == stateDelivered || state == stateReturned:
+	case state == stateDelivered || state == stateReturned || state == stateDisposed:
 		return "Completed"
 	case state == stateSearching:
 		return "Accepted"

@@ -90,6 +90,7 @@ var timeColumns = map[string]string{
 	stateDelivered: "delivered_at",
 	stateReturning: "return_started_at",
 	stateReturned:  "returned_at",
+	stateDisposed:  "returned_at",
 }
 
 // recordTime notes when the order reached a state the buyer must be given a time for.

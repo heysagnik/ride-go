@@ -29,7 +29,7 @@ func (s *Service) riderFree(ctx context.Context, pickup geo.Point) (bool, error)
 			  AND p.is_verified AND p.vehicle_type = 'bike'
 			  AND a.latitude::float8 BETWEEN $1 AND $2 AND a.longitude::float8 BETWEEN $3 AND $4
 			  AND NOT EXISTS (SELECT 1 FROM logistics_orders o WHERE o.driver_id = p.id
-			                  AND o.state NOT IN ('Order-delivered', 'Cancelled', 'RTO-Delivered')))`,
+			                  AND o.state NOT IN ('Order-delivered', 'Cancelled', 'RTO-Delivered', 'RTO-Disposed')))`,
 		box.MinLat, box.MaxLat, box.MinLng, box.MaxLng).Scan(&free)
 	return free, err
 }
@@ -279,12 +279,13 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 	var id string
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO logistics_orders (bap_id, bap_uri, order_id, transaction_id, city, fee, distance_km,
-			pickup_lat, pickup_lng, drop_lat, drop_lng, pickup_code, drop_code, ready, track_token, document)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			pickup_lat, pickup_lng, drop_lat, drop_lng, pickup_code, drop_code, ready, track_token, document, return_to_origin)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (bap_id, order_id) DO UPDATE SET updated_at = now() RETURNING id::text`,
 		c.BapID, c.BapURI, o.ID, c.TransactionID, c.City, quoted, distance, pickup.Lat, pickup.Lng, drop.Lat, drop.Lng,
 		handoverCode(f.Start.Instructions.ShortDesc), handoverCode(f.End.Instructions.ShortDesc),
-		tagValue(f.Tags, "state", "ready_to_ship") == "yes", token, document).Scan(&id)
+		tagValue(f.Tags, "state", "ready_to_ship") == "yes", token, document,
+		tagValue(f.Tags, "rto_action", "return_to_origin") != "no").Scan(&id)
 	if err != nil {
 		return nil, err
 	}

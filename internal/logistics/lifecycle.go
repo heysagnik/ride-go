@@ -28,6 +28,7 @@ type record struct {
 	document                                        []byte
 	created                                         time.Time
 	pickedUpAt, deliveredAt                         *time.Time
+	returnToOrigin                                  bool
 	returnStartedAt, returnedAt                     *time.Time
 }
 
@@ -45,11 +46,11 @@ func (s *Service) load(ctx context.Context, where string, args ...any) (*record,
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, bap_id, bap_uri, order_id, transaction_id, city, state, driver_id::text, fee::float8,
 			returning_goods, cancelled_by, cancel_reason, track_token, document, return_charge::float8, cancel_charge::float8,
-			created_at, picked_up_at, delivered_at, return_started_at, returned_at
+			created_at, picked_up_at, delivered_at, return_started_at, returned_at, return_to_origin
 		FROM logistics_orders WHERE `+where, args...).
 		Scan(&r.id, &r.bapID, &r.bapURI, &r.orderID, &r.transactionID, &r.city, &r.state, &r.driverID, &r.fee,
 			&r.returning, &r.cancelledBy, &r.reason, &r.token, &r.document, &r.returnCharge, &r.cancelCharge,
-			&r.created, &r.pickedUpAt, &r.deliveredAt, &r.returnStartedAt, &r.returnedAt)
+			&r.created, &r.pickedUpAt, &r.deliveredAt, &r.returnStartedAt, &r.returnedAt, &r.returnToOrigin)
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -224,7 +225,7 @@ func (s *Service) cancel(ctx context.Context, env envelope) (map[string]any, err
 		return nil, err
 	}
 	if r.cancelledBy == nil {
-		if r.state == stateDelivered || r.state == stateReturned || r.state == stateReturning {
+		if r.state == stateDelivered || r.state == stateReturned || r.state == stateDisposed || r.state == stateReturning {
 			return nil, refuse(codeCannotCancel, "the order can no longer be cancelled")
 		}
 		next := stateCancelled
@@ -232,6 +233,9 @@ func (s *Service) cancel(ctx context.Context, env envelope) (map[string]any, err
 			next = stateReturning
 		}
 		charge, back := s.cancellationCharge(r.state, r.fee, msg.ReasonID)
+		if !r.returnToOrigin {
+			back = 0
+		}
 		tag, err := s.pool.Exec(ctx, `
 			UPDATE logistics_orders SET state = $3, returning_goods = $4, cancelled_by = $5, cancel_reason = $6,
 				cancel_charge = $7, return_charge = $8, updated_at = now()

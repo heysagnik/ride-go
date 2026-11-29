@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -40,6 +41,7 @@ type jobView struct {
 	NeedsPickupCode   bool    `json:"needsPickupCode"`
 	NeedsDeliveryCode bool    `json:"needsDeliveryCode"`
 	CancelledByBuyer  bool    `json:"cancelledByBuyer"`
+	ReturnToOrigin    bool    `json:"returnToOrigin"`
 	Pickup            place   `json:"pickup"`
 	Drop              place   `json:"drop"`
 }
@@ -101,11 +103,11 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, state, fee::float8, distance_km::float8, ready, pickup_code <> '', drop_code <> '',
 			cancelled_by IS NOT NULL, pickup_lat::float8, pickup_lng::float8, drop_lat::float8, drop_lng::float8,
-			document, driver_id IS NOT NULL
+			document, driver_id IS NOT NULL, return_to_origin
 		FROM logistics_orders
-		WHERE (driver_id = $1 AND state NOT IN ($2, $3, $4)) OR (driver_id IS NULL AND state = $5 AND NOT released_by @> ARRAY[$1::uuid])
+		WHERE (driver_id = $1 AND state NOT IN ($2, $3, $4, $6)) OR (driver_id IS NULL AND state = $5 AND NOT released_by @> ARRAY[$1::uuid])
 		ORDER BY driver_id NULLS LAST, created_at LIMIT 50`,
-		driverID, stateDelivered, stateCancelled, stateReturned, stateSearching)
+		driverID, stateDelivered, stateCancelled, stateReturned, stateSearching, stateDisposed)
 	if err != nil {
 		httpx.WriteErr(w, err)
 		return
@@ -119,7 +121,7 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 		var document []byte
 		var mine bool
 		if err := rows.Scan(&j.ID, &j.State, &j.Fee, &j.DistanceKm, &j.Ready, &j.NeedsPickupCode, &j.NeedsDeliveryCode,
-			&j.CancelledByBuyer, &pLat, &pLng, &dLat, &dLng, &document, &mine); err != nil {
+			&j.CancelledByBuyer, &pLat, &pLng, &dLat, &dLng, &document, &mine, &j.ReturnToOrigin); err != nil {
 			httpx.WriteErr(w, err)
 			return
 		}
@@ -173,11 +175,18 @@ func (s *Service) accept(w http.ResponseWriter, r *http.Request) {
 type advanceBody struct {
 	State string `json:"state"`
 	Code  string `json:"code"`
+	// Reason says why a delivery failed; it defaults to the buyer not being found.
+	Reason string `json:"reason"`
 }
 
 func (b *advanceBody) Validate() []httpx.FieldError {
 	var errs httpx.Errs
 	errs.Require(b.State != "", "state", "state is required")
+	if b.Reason == "" {
+		b.Reason = reasonBuyerNotFound
+	}
+	errs.Require(slices.Contains([]string{reasonBuyerNotFound, reasonBuyerRefused, reasonWrongAddress, reasonCannotDeliver}, b.Reason),
+		"reason", "reason must be one of 126, 127, 128, 130")
 	return errs
 }
 
@@ -195,9 +204,10 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var state, pickupCode, dropCode string
 	var fee float64
+	var toOrigin bool
 	if _, err = uuid.Parse(id); err == nil {
-		err = s.pool.QueryRow(ctx, `SELECT state, pickup_code, drop_code, fee::float8 FROM logistics_orders WHERE id = $1 AND driver_id = $2`, id, driverID).
-			Scan(&state, &pickupCode, &dropCode, &fee)
+		err = s.pool.QueryRow(ctx, `SELECT state, pickup_code, drop_code, fee::float8, return_to_origin FROM logistics_orders WHERE id = $1 AND driver_id = $2`, id, driverID).
+			Scan(&state, &pickupCode, &dropCode, &fee, &toOrigin)
 	}
 	if err != nil {
 		httpx.Error(w, http.StatusNotFound, "Delivery not found")
@@ -206,6 +216,15 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 	if !canMove(state, body.State) {
 		httpx.Error(w, http.StatusBadRequest, "Cannot move from "+state+" to "+body.State)
 		return
+	}
+	if body.State == stateReturned && !toOrigin || body.State == stateDisposed && toOrigin {
+		httpx.Error(w, http.StatusBadRequest, "This parcel cannot be "+body.State)
+		return
+	}
+	// A return costs extra only if the parcel travels back and the failure was not ours.
+	back := 0.0
+	if toOrigin && body.Reason != reasonCannotDeliver {
+		back = s.returnCharge(fee)
 	}
 	want := map[string]string{statePickedUp: pickupCode, stateDelivered: dropCode}[body.State]
 	if want != "" && body.Code != want {
@@ -217,7 +236,7 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 			return_charge = CASE WHEN $4 THEN $5 ELSE return_charge END,
 			cancelled_by = CASE WHEN $4 THEN COALESCE(cancelled_by, $6) ELSE cancelled_by END,
 			cancel_reason = CASE WHEN $4 THEN COALESCE(cancel_reason, $7) ELSE cancel_reason END, updated_at = now()
-		WHERE id = $1 AND state = $2`, id, state, body.State, body.State == stateReturning, s.returnCharge(fee), s.cfg.SubscriberID, reasonUndelivered)
+		WHERE id = $1 AND state = $2`, id, state, body.State, body.State == stateReturning, back, s.cfg.SubscriberID, body.Reason)
 	if err != nil {
 		httpx.WriteErr(w, err)
 		return
@@ -232,7 +251,10 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 	if body.State == stateReturning {
 		callback = "on_cancel"
 	}
-	s.announce(ctx, id, callback)
+	// Arriving at the drop is visible through status, but is not pushed: the network's flows do not expect it.
+	if body.State != stateAtDelivery {
+		s.announce(ctx, id, callback)
+	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"state": body.State})
 }
 

@@ -337,7 +337,32 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	if failed["cancellation"] == nil || failed["state"] != "Cancelled" {
 		t.Fatalf("undeliverable order: %v", failed)
 	}
+	if reason := failed["cancellation"].(map[string]any)["reason"].(map[string]any)["id"]; reason != "126" {
+		t.Fatalf("buyer not found is reason 126, got %v", reason)
+	}
+	move("RTO-Disposed", "", 400)
 	move("RTO-Delivered", "", 200)
+	until("on_status", "RTO")
+
+	// A parcel the buyer does not want back is disposed of, with no return charge.
+	orderID = "LO-" + uuid.NewString()
+	confirm(price)
+	if err := e.pool.QueryRow(ctx, `UPDATE logistics_orders SET return_to_origin = false WHERE bap_id = $1 AND order_id = $2 RETURNING id::text`,
+		bapID, orderID).Scan(&deliveryID); err != nil {
+		t.Fatal(err)
+	}
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 200)
+	move("At-pickup", "", 200)
+	move("Order-picked-up", "", 200)
+	move("Out-for-delivery", "", 200)
+	move("RTO-Initiated", "", 200)
+	if disposal := until("on_cancel", "RTO"); owed(disposal) != price {
+		t.Fatalf("no return charge without a return: %s, fee %s", owed(disposal), price)
+	}
+	move("RTO-Delivered", "", 400)
+	move("RTO-Disposed", "", 200)
+	until("on_status", "RTO")
+	api("GET", "/jobs", "", 200)
 }
 
 func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {

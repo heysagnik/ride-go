@@ -34,7 +34,8 @@ func TestCancellationCharge(t *testing.T) {
 		{stateSearching, "001", 0, 0},
 		{stateAssigned, "001", 40, 0},
 		{statePickedUp, "001", 40, 20},
-		{statePickedUp, reasonLate, 0, 0},
+		{statePickedUp, "175", 0, 0},
+		{stateAtPickup, "154", 0, 0},
 	} {
 		if d, b := s.cancellationCharge(c.state, 40, c.reason); d != c.delivery || b != c.back {
 			t.Errorf("%s/%s = %v, %v", c.state, c.reason, d, b)

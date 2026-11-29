@@ -29,7 +29,7 @@ func (s *Service) resolveDelivery(w http.ResponseWriter, r *http.Request, token 
 
 	var driver *shareDriver
 	var location map[string]float64
-	finished := slices.Contains([]string{"Order-delivered", "Cancelled", "RTO-Delivered"}, state)
+	finished := slices.Contains([]string{"Order-delivered", "Cancelled", "RTO-Delivered", "RTO-Disposed"}, state)
 	if driverID != nil && !finished {
 		var d shareDriver
 		var lat, lng *float64
