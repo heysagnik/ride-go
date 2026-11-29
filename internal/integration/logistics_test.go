@@ -1,0 +1,313 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/omni/ride/internal/logistics"
+	"github.com/omni/ride/internal/ondc"
+	"github.com/omni/ride/internal/platform/config"
+	"github.com/omni/ride/internal/platform/httpx"
+	"github.com/omni/ride/internal/platform/maps"
+)
+
+func TestLogisticsQuoteAndBook(t *testing.T) {
+	skipShort(t)
+	e := shared
+	ctx := context.Background()
+
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	registry, buyerPriv := newLogisticsRegistry(pub)
+	defer registry.Close()
+
+	// Noon in India, so the test does not depend on when it runs.
+	offset := time.Until(time.Date(time.Now().Year(), time.Now().Month(), time.Now().Day(), 6, 30, 0, 0, time.UTC))
+	now := func() time.Time { return time.Now().Add(offset) }
+
+	callbacks := make(chan map[string]any, 16)
+	buyer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		auth, err := ondc.ParseAuthorization(r.Header.Get("Authorization"))
+		if err != nil || ondc.VerifySignature(auth, raw, pub, now(), time.Minute) != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		callbacks <- body
+	}))
+	defer buyer.Close()
+	buyerKeys, err := ondc.NewKeys(bapID, bapKeyID, base64.StdEncoding.EncodeToString(buyerPriv),
+		base64.StdEncoding.EncodeToString(buyerPriv.Public().(ed25519.PublicKey)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := logistics.New(logistics.Deps{
+		Config: config.Logistics{
+			Enabled: true, SubscriberID: "lsp.omni.test", SubscriberURL: "https://ride.test/logistics", UniqueKeyID: "log-uk",
+			SigningPrivateKey: base64.StdEncoding.EncodeToString(priv), SigningPublicKey: base64.StdEncoding.EncodeToString(pub),
+			RegistryURL: registry.URL, BaseFee: 30, BaseKm: 2, PerKm: 8, TaxPercent: 18, ReturnPercent: 50,
+			MaxWeightKg: 10, MaxDistanceKm: 8, OpenHour: 9, CloseHour: 21,
+		},
+		Pool: e.pool, Maps: maps.New("", nil), Queue: e.queue, Now: now, AppURL: "https://ride.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	router.Route("/logistics", svc.Mount)
+	var riderUser string
+	riderAPI := chi.NewRouter()
+	riderAPI.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(httpx.WithUser(r.Context(), httpx.User{ID: riderUser, Role: "driver", IsVerified: true})))
+		})
+	})
+	riderAPI.Route("/api/delivery", svc.MountRider)
+
+	rider := e.seedUser(t, "driver", true)
+	if _, err := e.pool.Exec(ctx, `UPDATE driver_profiles SET vehicle_type = 'bike' WHERE id = $1`, rider.ProfileID); err != nil {
+		t.Fatal(err)
+	}
+	e.goOnline(t, rider, 12.9260, 77.5940)
+	defer func() {
+		_, _ = e.pool.Exec(context.Background(), `DELETE FROM driver_availability WHERE driver_id = $1`, rider.ProfileID)
+	}()
+
+	txn := uuid.NewString()
+	call := func(action string, message any) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"context": map[string]any{
+			"domain": "ONDC:LOG10", "country": "IND", "city": "std:080", "action": action, "core_version": "1.2.5",
+			"bap_id": bapID, "bap_uri": buyer.URL, "transaction_id": txn, "message_id": uuid.NewString(),
+			"timestamp": now().UTC().Format("2006-01-02T15:04:05.000Z"), "ttl": "PT30S",
+		}, "message": message})
+		req := httptest.NewRequest("POST", "/logistics/"+action, bytes.NewReader(raw))
+		req.Header.Set("Authorization", buyerKeys.AuthorizationHeader(raw, now(), 5*time.Minute))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", action, rec.Code, rec.Body.String())
+		}
+	}
+	expect := func() map[string]any {
+		t.Helper()
+		select {
+		case body := <-callbacks:
+			return body
+		case <-time.After(15 * time.Second):
+			t.Fatal("no callback")
+			return nil
+		}
+	}
+
+	pickup := map[string]any{"location": map[string]any{"gps": "12.9250,77.5938"}}
+	drop := map[string]any{"location": map[string]any{"gps": "12.9063,77.5857"}}
+	search := func(weight float64, end map[string]any) {
+		call("search", map[string]any{"intent": map[string]any{
+			"category":                  map[string]string{"id": "Immediate Delivery"},
+			"fulfillment":               map[string]any{"type": "Delivery", "start": pickup, "end": end},
+			"@ondc/org/payload_details": map[string]any{"weight": map[string]any{"unit": "kilogram", "value": weight}},
+		}})
+	}
+
+	search(25, drop)
+	search(1, map[string]any{"location": map[string]any{"gps": "13.0500,77.5900"}})
+	select {
+	case body := <-callbacks:
+		t.Fatalf("unserviceable searches must not be answered: %v", body)
+	case <-time.After(3 * time.Second):
+	}
+
+	search(1, drop)
+	catalog := expect()["message"].(map[string]any)["catalog"].(map[string]any)
+	provider := catalog["bpp/providers"].([]any)[0].(map[string]any)
+	price := provider["items"].([]any)[0].(map[string]any)["price"].(map[string]any)["value"].(string)
+
+	fulfillments := []any{map[string]any{"id": "1", "type": "Delivery", "start": pickup, "end": drop}}
+	items := []any{map[string]any{"id": "I1", "fulfillment_id": "1"}}
+	call("init", map[string]any{"order": map[string]any{"provider": map[string]string{"id": "P1"}, "items": items, "fulfillments": fulfillments}})
+	quote := expect()["message"].(map[string]any)["order"].(map[string]any)["quote"].(map[string]any)
+	if got := quote["price"].(map[string]any)["value"]; got != price {
+		t.Fatalf("init price %v differs from search %v", got, price)
+	}
+
+	orderID := "LO-" + uuid.NewString()
+	confirm := func(total string) map[string]any {
+		call("confirm", map[string]any{"order": map[string]any{
+			"id": orderID, "state": "Created", "items": items,
+			"quote": map[string]any{"price": map[string]string{"currency": "INR", "value": total}},
+			"fulfillments": []any{map[string]any{"id": "1", "type": "Delivery", "start": pickup, "end": drop,
+				"tags": []any{map[string]any{"code": "state", "list": []any{map[string]string{"code": "ready_to_ship", "value": "no"}}}}}},
+		}})
+		return expect()
+	}
+	if wrong := confirm("1.00"); wrong["error"] == nil {
+		t.Fatalf("a changed price must be refused: %v", wrong)
+	}
+	for range 2 {
+		order := confirm(price)["message"].(map[string]any)["order"].(map[string]any)
+		if order["state"] != "Accepted" {
+			t.Fatalf("confirm: %v", order)
+		}
+	}
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM logistics_orders WHERE bap_id = $1 AND order_id = $2`, bapID, orderID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("repeated confirm must keep one order: %d %v", n, err)
+	}
+
+	// ---- fulfilment -------------------------------------------------------
+
+	riderUser = rider.ID
+	var deliveryID, token string
+	if err := e.pool.QueryRow(ctx, `SELECT id::text, track_token FROM logistics_orders WHERE bap_id = $1 AND order_id = $2`, bapID, orderID).
+		Scan(&deliveryID, &token); err != nil {
+		t.Fatal(err)
+	}
+	api := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		riderAPI.ServeHTTP(rec, httptest.NewRequest(method, "/api/delivery"+path, bytes.NewBufferString(body)))
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+	// callback waits for the next callback of an action, skipping others.
+	callback := func(action string) map[string]any {
+		t.Helper()
+		for {
+			if body := expect(); body["context"].(map[string]any)["action"] == action {
+				return body
+			}
+		}
+	}
+	until := func(action, state string) map[string]any {
+		t.Helper()
+		for {
+			order := callback(action)["message"].(map[string]any)["order"].(map[string]any)
+			first := order["fulfillments"].([]any)[0].(map[string]any)
+			if first["state"].(map[string]any)["descriptor"].(map[string]any)["code"] == state {
+				return order
+			}
+		}
+	}
+	move := func(state, code string, want int) {
+		t.Helper()
+		api("POST", "/jobs/"+deliveryID+"/state", `{"state":"`+state+`","code":"`+code+`"}`, want)
+	}
+
+	if list := api("GET", "/jobs", "", 200); len(list["available"].([]any)) == 0 {
+		t.Fatalf("the rider should see the job: %v", list)
+	}
+	owed := func(order map[string]any) string {
+		return order["quote"].(map[string]any)["price"].(map[string]any)["value"].(string)
+	}
+
+	// A released job is not offered back to the rider who gave it up.
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 200)
+	api("POST", "/jobs/"+deliveryID+"/release", "", 200)
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 409)
+	if list := api("GET", "/jobs", "", 200); len(list["available"].([]any)) != 0 {
+		t.Fatalf("released job offered again: %v", list)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE logistics_orders SET released_by = '{}' WHERE id = $1`, deliveryID); err != nil {
+		t.Fatal(err)
+	}
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 200)
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 409)
+	assigned := until("on_status", "Agent-assigned")
+	if assigned["fulfillments"].([]any)[0].(map[string]any)["agent"] == nil {
+		t.Fatalf("the buyer should learn the rider: %v", assigned)
+	}
+
+	call("update", map[string]any{"update_target": "fulfillment", "order": map[string]any{"id": orderID, "fulfillments": []any{map[string]any{
+		"id": "1", "start": map[string]any{"instructions": map[string]string{"code": "5", "short_desc": "1234"}},
+		"end":  map[string]any{"instructions": map[string]string{"code": "5", "short_desc": "9876"}},
+		"tags": []any{map[string]any{"code": "state", "list": []any{map[string]string{"code": "ready_to_ship", "value": "yes"}}}},
+	}}}})
+	until("on_update", "Agent-assigned")
+
+	move("Order-delivered", "9876", 400)
+	move("At-pickup", "", 200)
+	move("Order-picked-up", "0000", 400)
+	move("Order-picked-up", "1234", 200)
+	move("Out-for-delivery", "", 200)
+
+	call("track", map[string]any{"order_id": orderID})
+	tracking := callback("on_track")["message"].(map[string]any)["tracking"].(map[string]any)
+	if tracking["status"] != "active" || tracking["url"] != "https://ride.test/track/"+token {
+		t.Fatalf("tracking: %v", tracking)
+	}
+	if res := e.do("GET", "/api/safety/share-trip/"+token, "", nil); res.Status != 200 || res.JSON(t)["driver"] == nil {
+		t.Fatalf("tracking page data: %d %s", res.Status, res.Body)
+	}
+
+	move("At-delivery", "", 200)
+	move("Order-delivered", "9876", 200)
+	if done := until("on_status", "Order-delivered"); done["state"] != "Completed" {
+		t.Fatalf("delivered order: %v", done["state"])
+	}
+	if res := e.do("GET", "/api/safety/share-trip/"+token, "", nil); res.JSON(t)["driver"] != nil {
+		t.Fatalf("the rider must be hidden once delivered: %s", res.Body)
+	}
+	call("cancel", map[string]any{"order_id": orderID, "cancellation_reason_id": "001"})
+	if body := callback("on_cancel"); body["error"] == nil {
+		t.Fatalf("a delivered order cannot be cancelled: %v", body)
+	}
+
+	// Cancelling after pickup sends the goods back.
+	orderID = "LO-" + uuid.NewString()
+	if order := confirm(price)["message"].(map[string]any)["order"].(map[string]any); order["state"] != "Accepted" {
+		t.Fatalf("second order: %v", order)
+	}
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM logistics_orders WHERE bap_id = $1 AND order_id = $2`, bapID, orderID).Scan(&deliveryID); err != nil {
+		t.Fatal(err)
+	}
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 200)
+	move("At-pickup", "", 200)
+	move("Order-picked-up", "", 200)
+	call("cancel", map[string]any{"order_id": orderID, "cancellation_reason_id": "001"})
+	cancelled := until("on_cancel", "RTO")
+	// Fee 30 or more, plus half of it again for the return.
+	forward, _ := strconv.ParseFloat(price, 64)
+	if want := fmt.Sprintf("%.2f", forward*1.5); owed(cancelled) != want {
+		t.Fatalf("cancelled after pickup should owe %s, got %s", want, owed(cancelled))
+	}
+	if cancelled["state"] != "Cancelled" || len(cancelled["fulfillments"].([]any)) != 2 {
+		t.Fatalf("return to origin: %v", cancelled)
+	}
+	move("RTO-Delivered", "", 200)
+}
+
+func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		auth, err := ondc.ParseAuthorization(r.Header.Get("Authorization"))
+		if err != nil || ondc.VerifySignature(auth, raw, participant, time.Now(), 24*time.Hour) != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]string{{
+			"subscriber_id": bapID, "ukId": bapKeyID, "type": "BAP", "status": "SUBSCRIBED",
+			"signing_public_key": base64.StdEncoding.EncodeToString(pub),
+		}})
+	})), priv
+}

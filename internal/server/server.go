@@ -13,6 +13,7 @@ import (
 	"github.com/omni/ride/internal/auth"
 	"github.com/omni/ride/internal/availability"
 	"github.com/omni/ride/internal/leaderboard"
+	"github.com/omni/ride/internal/logistics"
 	"github.com/omni/ride/internal/notify"
 	"github.com/omni/ride/internal/onboarding"
 	"github.com/omni/ride/internal/ondc"
@@ -47,6 +48,7 @@ type Deps struct {
 	Leaderboard  *leaderboard.Service
 	Referral     *referral.Service
 	ONDC         *ondc.Service
+	Logistics    *logistics.Service
 }
 
 func New(d Deps) http.Handler {
@@ -61,6 +63,7 @@ func New(d Deps) http.Handler {
 
 	r.Get("/api/health", health(d))
 	r.Get("/api/app/version", appVersion)
+	r.Get("/track/{token}", safety.TrackPage)
 
 	r.Route("/api/auth", func(r chi.Router) {
 		r.Post("/sync-profile", d.Auth.SyncProfile)
@@ -91,6 +94,9 @@ func New(d Deps) http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(d.Auth.Middleware)
 		r.Route("/api/ride", d.Rides.MountRides)
+		if d.Logistics != nil {
+			r.Route("/api/delivery", d.Logistics.MountRider)
+		}
 		r.Route("/api/match", d.Rides.MountMatching)
 		r.Route("/api/onboard", d.Onboarding.MountKYC)
 		r.Route("/api/onboarding", d.Onboarding.MountOnboarding)
@@ -118,6 +124,9 @@ func New(d Deps) http.Handler {
 		})
 	})
 
+	if d.Logistics != nil {
+		r.Route("/logistics", d.Logistics.Mount)
+	}
 	if d.ONDC != nil {
 		r.Route("/ondc", d.ONDC.Mount)
 		r.Get("/ondc-site-verification.html", d.ONDC.SiteVerification)

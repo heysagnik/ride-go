@@ -16,6 +16,7 @@ import (
 	"github.com/omni/ride/internal/coupons"
 	"github.com/omni/ride/internal/fare"
 	"github.com/omni/ride/internal/leaderboard"
+	"github.com/omni/ride/internal/logistics"
 	"github.com/omni/ride/internal/matching"
 	"github.com/omni/ride/internal/notify"
 	"github.com/omni/ride/internal/onboarding"
@@ -168,6 +169,15 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 
+	var logisticsSvc *logistics.Service
+	if cfg.Logistics.Enabled {
+		logisticsSvc, err = logistics.New(logistics.Deps{Config: cfg.Logistics, Pool: pool, Maps: mapsClient, Queue: queue,
+			Notify: notifier, AppURL: cfg.AppBaseURL})
+		if err != nil {
+			return fmt.Errorf("logistics: %w", err)
+		}
+	}
+
 	handler := server.New(server.Deps{
 		Config: cfg, Pool: pool, Cache: rdb, Hub: hub, Auth: authSvc,
 		Onboarding:   onboarding.NewHandler(onboardingSvc, pool, store, fb, notifier),
@@ -182,6 +192,7 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		Leaderboard: leaderboard.New(pool),
 		Referral:    referral.New(pool),
 		ONDC:        ondcSvc,
+		Logistics:   logisticsSvc,
 	})
 
 	workerCtx, stopWorkers := context.WithCancel(ctx)

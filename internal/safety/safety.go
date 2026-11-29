@@ -281,6 +281,18 @@ func (s *Service) createShare(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]string{"token": token, "shareUrl": s.appBaseURL + "/track/" + token})
 }
 
+type sharePlace struct {
+	Address string  `json:"address"`
+	Lat     float64 `json:"lat"`
+	Lng     float64 `json:"lng"`
+}
+
+type shareDriver struct {
+	Name         string  `json:"name"`
+	VehicleType  *string `json:"vehicleType"`
+	VehiclePlate *string `json:"vehiclePlate"`
+}
+
 type shareRealtime struct {
 	Channel           string `json:"channel"`
 	ConnectionToken   string `json:"connectionToken"`
@@ -294,6 +306,9 @@ func (s *Service) resolveShare(w http.ResponseWriter, r *http.Request) {
 	var rideID string
 	var expiresAt time.Time
 	err := s.pool.QueryRow(ctx, `SELECT ride_id::text, expires_at FROM trip_share_tokens WHERE token = $1`, token).Scan(&rideID, &expiresAt)
+	if db.IsNoRows(err) && s.resolveDelivery(w, r, token) {
+		return
+	}
 	if db.IsNoRows(err) || (err == nil && expiresAt.Before(time.Now())) {
 		httpx.Error(w, http.StatusNotFound, "Invalid or expired share link")
 		return
@@ -305,7 +320,12 @@ func (s *Service) resolveShare(w http.ResponseWriter, r *http.Request) {
 
 	var status string
 	var driverID *string
-	if err := s.pool.QueryRow(ctx, `SELECT status, driver_id::text FROM rides WHERE id = $1`, rideID).Scan(&status, &driverID); err != nil {
+	var pickup, drop sharePlace
+	if err := s.pool.QueryRow(ctx, `
+		SELECT status, driver_id::text, pickup_address, pickup_lat::float8, pickup_lng::float8,
+			drop_address, drop_lat::float8, drop_lng::float8
+		FROM rides WHERE id = $1`, rideID).
+		Scan(&status, &driverID, &pickup.Address, &pickup.Lat, &pickup.Lng, &drop.Address, &drop.Lat, &drop.Lng); err != nil {
 		if db.IsNoRows(err) {
 			httpx.Error(w, http.StatusNotFound, "Invalid or expired share link")
 			return
@@ -314,8 +334,21 @@ func (s *Service) resolveShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The driver is only visible while on this ride, not wherever they go afterwards.
+	onRide := slices.Contains([]string{"driver_en_route", "driver_arrived", "ride_started"}, status)
+
+	var driver *shareDriver
 	var location map[string]float64
-	if driverID != nil {
+	if driverID != nil && onRide {
+		var d shareDriver
+		if err := s.pool.QueryRow(ctx,
+			`SELECT full_name, vehicle_type, vehicle_plate_number FROM driver_profiles WHERE id = $1`, *driverID).
+			Scan(&d.Name, &d.VehicleType, &d.VehiclePlate); err != nil {
+			httpx.WriteErr(w, err)
+			return
+		}
+		driver = &d
+
 		var lat, lng float64
 		err := s.pool.QueryRow(ctx, `
 			SELECT lat::float8, lng::float8 FROM driver_location_history
@@ -333,7 +366,10 @@ func (s *Service) resolveShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	res := map[string]any{"rideId": rideID, "rideStatus": status, "driverLocation": location}
+	res := map[string]any{
+		"rideId": rideID, "rideStatus": status, "driverLocation": location,
+		"driver": driver, "pickup": pickup, "drop": drop,
+	}
 	if s.hub.TokensEnabled() {
 		channel := realtime.RideChannel(rideID)
 		viewer := "share-" + token[:16]

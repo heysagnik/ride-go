@@ -39,7 +39,33 @@ type ONDC struct {
 	SiteVerification    string
 }
 
+// Logistics is the ONDC delivery identity (separate keys from ride hailing) and its rate card.
+type Logistics struct {
+	Enabled           bool
+	SubscriberID      string
+	SubscriberURL     string
+	UniqueKeyID       string
+	SigningPrivateKey string
+	SigningPublicKey  string
+	EncryptionPrivate string
+	NetworkPublicKey  string
+	RegistryURL       string
+	StaticTermsURL    string
+
+	BaseFee       float64
+	BaseKm        float64
+	PerKm         float64
+	TaxPercent    float64
+	ReturnPercent float64
+	MaxWeightKg   float64
+	MaxDistanceKm float64
+	OpenHour      int
+	CloseHour     int
+}
+
 type Config struct {
+	Logistics Logistics
+
 	Env         string
 	Port        string
 	Role        string
@@ -146,6 +172,28 @@ func Load() (*Config, error) {
 		SiteVerification:    os.Getenv("ONDC_SITE_VERIFICATION"),
 	}
 
+	c.Logistics = Logistics{
+		Enabled:           getBool("LOGISTICS_ENABLED", false),
+		SubscriberID:      os.Getenv("LOGISTICS_SUBSCRIBER_ID"),
+		SubscriberURL:     strings.TrimRight(os.Getenv("LOGISTICS_SUBSCRIBER_URL"), "/"),
+		UniqueKeyID:       os.Getenv("LOGISTICS_UNIQUE_KEY_ID"),
+		SigningPrivateKey: os.Getenv("LOGISTICS_SIGNING_PRIVATE_KEY"),
+		SigningPublicKey:  os.Getenv("LOGISTICS_SIGNING_PUBLIC_KEY"),
+		EncryptionPrivate: os.Getenv("LOGISTICS_ENCRYPTION_PRIVATE_KEY"),
+		NetworkPublicKey:  os.Getenv("LOGISTICS_NETWORK_ENCRYPTION_PUBLIC_KEY"),
+		RegistryURL:       strings.TrimRight(get("LOGISTICS_REGISTRY_URL", "https://preprod.registry.ondc.org"), "/"),
+		StaticTermsURL:    os.Getenv("LOGISTICS_STATIC_TERMS_URL"),
+		BaseFee:           getFloat("LOGISTICS_BASE_FEE", 30),
+		BaseKm:            getFloat("LOGISTICS_BASE_KM", 2),
+		PerKm:             getFloat("LOGISTICS_PER_KM", 8),
+		TaxPercent:        getFloat("LOGISTICS_TAX_PERCENT", 18),
+		ReturnPercent:     getFloat("LOGISTICS_RETURN_PERCENT", 50),
+		MaxWeightKg:       getFloat("LOGISTICS_MAX_WEIGHT_KG", 10),
+		MaxDistanceKm:     getFloat("LOGISTICS_MAX_DISTANCE_KM", 8),
+		OpenHour:          getInt("LOGISTICS_OPEN_HOUR", 9),
+		CloseHour:         getInt("LOGISTICS_CLOSE_HOUR", 21),
+	}
+
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -163,6 +211,9 @@ func (c *Config) validate() error {
 	}
 	if c.CentrifugoURL != "" && (c.CentrifugoAPIKey == "" || c.CentrifugoSecret == "") {
 		return fmt.Errorf("CENTRIFUGO_API_KEY and CENTRIFUGO_TOKEN_SECRET are required when CENTRIFUGO_URL is set")
+	}
+	if l := c.Logistics; l.Enabled && (l.SubscriberID == "" || l.UniqueKeyID == "" || l.SigningPrivateKey == "" || l.SigningPublicKey == "") {
+		return fmt.Errorf("LOGISTICS_SUBSCRIBER_ID, LOGISTICS_UNIQUE_KEY_ID and the signing keys are required when LOGISTICS_ENABLED=true")
 	}
 	if c.ONDC.Enabled {
 		o := c.ONDC
@@ -211,6 +262,13 @@ func getBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return b
+}
+
+func getFloat(key string, fallback float64) float64 {
+	if v, err := strconv.ParseFloat(os.Getenv(key), 64); err == nil {
+		return v
+	}
+	return fallback
 }
 
 func getInt(key string, fallback int) int {

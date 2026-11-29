@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Track ride | Omni</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<style>
+  :root { color-scheme: light dark; --brand: #1c683c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  header { background: var(--brand); color: #fff; padding: 14px 16px; }
+  header h1 { margin: 0; font-size: 18px; }
+  header p { margin: 2px 0 0; font-size: 14px; opacity: .85; }
+  #map { flex: 1; min-height: 200px; }
+  #details { padding: 14px 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+  dt { font-size: 12px; opacity: .65; }
+  dd { margin: 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="status" role="status">Loading ride…</h1>
+  <p id="note"></p>
+</header>
+<div id="map"></div>
+<dl id="details">
+  <div id="driverRow" hidden><dt>Driver</dt><dd id="driver"></dd></div>
+  <div id="vehicleRow" hidden><dt>Vehicle</dt><dd id="vehicle"></dd></div>
+  <div id="pickupRow" hidden><dt>Pickup</dt><dd id="pickup"></dd></div>
+  <div id="dropRow" hidden><dt>Drop</dt><dd id="drop"></dd></div>
+</dl>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+<script>
+(() => {
+  const labels = {
+    searching: "Looking for a driver",
+    driver_en_route: "Driver is on the way to pickup",
+    driver_arrived: "Driver has arrived at pickup",
+    ride_started: "Ride in progress",
+    ride_completed: "Ride completed",
+    cancelled: "Ride cancelled",
+    stale: "No driver was found",
+    "Searching-for-Agent": "Finding a rider",
+    "Agent-assigned": "Rider is on the way to pickup",
+    "At-pickup": "Rider is at the pickup",
+    "Order-picked-up": "Order picked up",
+    "Out-for-delivery": "Out for delivery",
+    "At-delivery": "Rider has arrived",
+    "Order-delivered": "Delivered",
+    "Cancelled": "Delivery cancelled",
+    "RTO-Initiated": "Returning to the sender",
+    "RTO-Delivered": "Returned to the sender"
+  };
+  const finished = ["ride_completed", "cancelled", "stale", "Order-delivered", "Cancelled", "RTO-Delivered"];
+  const token = location.pathname.split("/").filter(Boolean).pop();
+  const $ = id => document.getElementById(id);
+  const map = window.L ? L.map("map").setView([22.6, 79], 5) : null;
+  if (map) {
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+  } else {
+    $("map").hidden = true;
+  }
+
+  const markers = {};
+  let fitted = "";
+  function mark(name, point, color) {
+    if (!map) return;
+    if (!point) {
+      if (markers[name]) { markers[name].remove(); delete markers[name]; }
+      return;
+    }
+    const at = [point.lat, point.lng];
+    if (markers[name]) markers[name].setLatLng(at);
+    else markers[name] = L.circleMarker(at, { radius: 9, color: "#fff", weight: 2, fillColor: color, fillOpacity: 1 })
+      .bindTooltip(name).addTo(map);
+  }
+  function row(id, value) {
+    $(id + "Row").hidden = !value;
+    $(id).textContent = value || "";
+  }
+  function show(ride) {
+    $("status").textContent = labels[ride.rideStatus] || "Ride update";
+    const driver = ride.driver;
+    row("driver", driver && driver.name);
+    row("vehicle", driver && [driver.vehicleType, driver.vehiclePlate].filter(Boolean).join(" · "));
+    row("pickup", ride.pickup && ride.pickup.address);
+    row("drop", ride.drop && ride.drop.address);
+    mark("Pickup", ride.pickup, "#1c683c");
+    mark("Drop", ride.drop, "#b3261e");
+    mark("Driver", ride.driverLocation, "#1a73e8");
+    const shown = Object.keys(markers).sort().join();
+    if (map && shown && shown !== fitted) {
+      fitted = shown;
+      map.fitBounds(L.featureGroup(Object.values(markers)).getBounds(), { padding: [40, 40], maxZoom: 16 });
+    }
+  }
+
+  async function refresh() {
+    try {
+      const res = await fetch("/api/safety/share-trip/" + encodeURIComponent(token), { cache: "no-store" });
+      if (res.status === 404) {
+        $("status").textContent = "This tracking link is invalid or has expired";
+        $("note").textContent = "";
+        $("details").hidden = true;
+        mark("Driver", null);
+        return;
+      }
+      if (!res.ok) throw new Error(res.status);
+      const ride = await res.json();
+      show(ride);
+      if (finished.includes(ride.rideStatus)) { $("note").textContent = ""; return; }
+      $("note").textContent = "Updated " + new Date().toLocaleTimeString();
+    } catch (e) {
+      $("note").textContent = "Connection problem. Retrying…";
+    }
+    setTimeout(refresh, 5000);
+  }
+  refresh();
+})();
+</script>
+</body>
+</html>
