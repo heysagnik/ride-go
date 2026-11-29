@@ -4,3 +4,4 @@ service-account.json
 /ride.exe
 *.test
 coverage.out
+.env.local

@@ -1,0 +1,11 @@
+{$DOMAIN} {
+	encode gzip
+
+	handle /connection/* {
+		reverse_proxy centrifugo:8000
+	}
+
+	handle {
+		reverse_proxy api:3000
+	}
+}

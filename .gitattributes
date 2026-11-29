@@ -1,0 +1,2 @@
+deploy/vps/* text eol=lf
+deploy/centrifugo.json text eol=lf
