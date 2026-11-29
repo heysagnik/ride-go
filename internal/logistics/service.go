@@ -226,6 +226,10 @@ func (s *Service) process(ctx context.Context, raw json.RawMessage) error {
 	reply.BppID, reply.BppURI = s.cfg.SubscriberID, s.cfg.SubscriberURL
 	reply.Timestamp = s.now().UTC().Format("2006-01-02T15:04:05.000Z")
 	reply.TTL = ""
+	// Complaint replies must carry a ttl; delivery replies do not.
+	if isIssueAction(c.Action) {
+		reply.TTL = "PT30S"
+	}
 	body := map[string]any{"context": reply}
 
 	var refused *refusal
