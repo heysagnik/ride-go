@@ -18,6 +18,8 @@ const registryCacheTTL = 10 * time.Minute
 type Registry struct {
 	baseURL string
 	country string
+	domain  string
+	keys    *Keys
 	http    *http.Client
 
 	mu    sync.Mutex
@@ -29,8 +31,8 @@ type cachedKey struct {
 	expires time.Time
 }
 
-func NewRegistry(baseURL, country string) *Registry {
-	return &Registry{baseURL: baseURL, country: country, http: &http.Client{Timeout: 8 * time.Second}, cache: map[string]cachedKey{}}
+func NewRegistry(baseURL, country, domain string, keys *Keys) *Registry {
+	return &Registry{baseURL: baseURL, country: country, domain: domain, keys: keys, http: &http.Client{Timeout: 8 * time.Second}, cache: map[string]cachedKey{}}
 }
 
 type lookupEntry struct {
@@ -54,16 +56,17 @@ func (r *Registry) SigningKey(ctx context.Context, subscriberID, ukID, role stri
 	r.mu.Unlock()
 
 	body, err := json.Marshal(map[string]string{
-		"subscriber_id": subscriberID, "ukId": ukID, "type": role, "country": r.country,
+		"subscriber_id": subscriberID, "domain": r.domain, "country": r.country,
 	})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.baseURL+"/lookup", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.baseURL+"/v2.0/lookup", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", r.keys.AuthorizationHeader(body, time.Now(), outboundTTL))
 	resp, err := r.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("registry lookup failed: %w", err)
@@ -80,7 +83,7 @@ func (r *Registry) SigningKey(ctx context.Context, subscriberID, ukID, role stri
 
 	now := time.Now()
 	for _, e := range entries {
-		if e.SubscriberID != subscriberID || (e.UkID != "" && e.UkID != ukID) {
+		if e.SubscriberID != subscriberID || (e.UkID != "" && e.UkID != ukID) || (e.Type != "" && !strings.EqualFold(e.Type, role)) {
 			continue
 		}
 		if e.Status != "" && !strings.EqualFold(e.Status, "SUBSCRIBED") {

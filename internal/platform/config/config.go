@@ -137,7 +137,7 @@ func Load() (*Config, error) {
 		EncryptionPrivate:   os.Getenv("ONDC_ENCRYPTION_PRIVATE_KEY"),
 		EncryptionPublic:    os.Getenv("ONDC_ENCRYPTION_PUBLIC_KEY"),
 		ONDCPublicKey:       os.Getenv("ONDC_NETWORK_ENCRYPTION_PUBLIC_KEY"),
-		RegistryURL:         strings.TrimRight(get("ONDC_REGISTRY_URL", "https://staging.registry.ondc.org"), "/"),
+		RegistryURL:         strings.TrimRight(get("ONDC_REGISTRY_URL", "https://preprod.registry.ondc.org"), "/"),
 		Domain:              get("ONDC_DOMAIN", "ONDC:TRV10"),
 		CityCode:            get("ONDC_CITY_CODE", "std:080"),
 		CountryCode:         get("ONDC_COUNTRY_CODE", "IND"),

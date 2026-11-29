@@ -73,7 +73,7 @@ func New(d Deps) (*Service, error) {
 	}
 	s := &Service{
 		cfg: d.Config, appURL: d.AppURL, pool: d.Pool, cache: d.Cache, keys: keys,
-		registry: NewRegistry(d.Config.RegistryURL, d.Config.CountryCode),
+		registry: NewRegistry(d.Config.RegistryURL, d.Config.CountryCode, d.Config.Domain, keys),
 		fare:     d.Fare, rides: d.Rides, presence: d.Presence, queue: d.Queue,
 		http: &http.Client{Timeout: 10 * time.Second},
 	}

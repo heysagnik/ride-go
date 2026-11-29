@@ -166,7 +166,7 @@ func start() (*env, error) {
 	}))
 
 	signPub, signPriv, _ := ed25519.GenerateKey(rand.Reader)
-	reg, regKey := newRegistry()
+	reg, regKey := newRegistry(signPub)
 
 	cfg := &config.Config{
 		Env: "test", AppBaseURL: "https://ride.test", CronSecret: "cron-secret",

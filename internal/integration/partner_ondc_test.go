@@ -24,12 +24,18 @@ const (
 	bapKeyID = "bap-uk"
 )
 
-func newRegistry() (*httptest.Server, ed25519.PrivateKey) {
+func newRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		auth, err := ondc.ParseAuthorization(r.Header.Get("Authorization"))
+		if err != nil || ondc.VerifySignature(auth, raw, participant, time.Now(), time.Minute) != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		var q map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&q)
-		if r.URL.Path != "/lookup" || q["subscriber_id"] != bapID {
+		_ = json.Unmarshal(raw, &q)
+		if r.URL.Path != "/v2.0/lookup" || q["subscriber_id"] != bapID || q["domain"] != "ONDC:TRV10" {
 			_ = json.NewEncoder(w).Encode([]any{})
 			return
 		}

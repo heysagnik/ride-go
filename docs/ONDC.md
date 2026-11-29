@@ -54,8 +54,8 @@ Network riders are provisioned as customers with `external_source = 'ondc'`, lik
 2. **Generate keys**: an ed25519 signing pair and an X25519 encryption pair. Set `ONDC_SIGNING_*`, `ONDC_ENCRYPTION_*`, `ONDC_UNIQUE_KEY_ID`. Set `ONDC_NETWORK_ENCRYPTION_PUBLIC_KEY` to the registry's public key for the environment.
 3. **Serve** `ONDC_SUBSCRIBER_URL` (for example `https://api.example.com/ondc`) over HTTPS. The registry calls `{url}/on_subscribe`; the backend answers the challenge itself.
 4. **Site verification.** Run `go run ./cmd/api ondc-site-verification <request_id>` with the request id from the subscribe call, put the output in `ONDC_SITE_VERIFICATION`, and the page is served at `/ondc-site-verification.html`.
-5. Set `ONDC_ENABLED=true`, start on **staging** (`ONDC_REGISTRY_URL=https://staging.registry.ondc.org`), and run ONDC's log validator against `ondc_messages`. Fix whatever it flags in `beckn.go` and `handlers.go`.
-6. Move to pre-production, then production, after certification.
+5. Set `ONDC_ENABLED=true`, start on **pre-production** (`ONDC_REGISTRY_URL=https://preprod.registry.ondc.org`, host only; lookups are signed calls to `/v2.0/lookup`), and run ONDC's log validator against `ondc_messages`. Fix whatever it flags in `beckn.go` and `handlers.go`.
+6. Move to production after certification.
 
 ## Open items before production
 
