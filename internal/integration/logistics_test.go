@@ -246,7 +246,15 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 		"end":  map[string]any{"instructions": map[string]string{"code": "5", "short_desc": "9876"}},
 		"tags": []any{map[string]any{"code": "state", "list": []any{map[string]string{"code": "ready_to_ship", "value": "yes"}}}},
 	}}}})
-	until("on_update", "Agent-assigned")
+	updated := until("on_update", "Agent-assigned")
+	for _, entry := range updated["fulfillments"].([]any) {
+		tags, _ := entry.(map[string]any)["tags"].([]any)
+		for _, tag := range tags {
+			if code := tag.(map[string]any)["code"]; code == "state" || code == "rider_check" {
+				t.Fatalf("on_update may not carry the %v tag", code)
+			}
+		}
+	}
 
 	move("Order-delivered", "9876", 400)
 	move("At-pickup", "", 200)

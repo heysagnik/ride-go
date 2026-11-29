@@ -146,6 +146,7 @@ func (s *Service) push(ctx context.Context, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	trimTags(message, job.Action)
 	c := requestContext{
 		Domain: domain, Country: "IND", City: r.city, Action: job.Action, CoreVersion: coreVersion,
 		BapID: r.bapID, BapURI: r.bapURI, BppID: s.cfg.SubscriberID, BppURI: s.cfg.SubscriberURL,

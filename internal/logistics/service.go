@@ -234,6 +234,7 @@ func (s *Service) process(ctx context.Context, raw json.RawMessage) error {
 	case err != nil:
 		return err
 	default:
+		trimTags(message, reply.Action)
 		body["message"] = message
 	}
 	return s.send(ctx, c, reply.Action, body)
