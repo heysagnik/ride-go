@@ -73,3 +73,10 @@ We are the **respondent**: the seller app (logistics buyer) complains, we answer
 - **Money promises:** a proposed refund is a commitment; settlement does not exist yet.
 - **Personal data:** complaints carry names, phones and photos. Limit who can see them and decide how long to keep them.
 - **Spec drift:** the sample payloads are from the retail domain; verify logistics specifics in the Workbench early (build Phase A, then run the flow before Phase B).
+
+## Status (2026-11-30)
+
+- Phase A: deployed. Workbench `BASE LINE WITH IGM 2.0` steps 1–17 passed.
+- Phase B: built, tests pass, not deployed. Complaints desk at `/admin/complaints` on the API server (not in `web`, which has no login), off until `LOGISTICS_ADMIN_TOKEN` is set.
+- An accepted resolution is marked `RESOLVED` automatically. Refunds are recorded only; nothing pays them.
+- Not built: alerts (new complaints only appear in the log and on the desk), `IGM007` and `IGM009`.

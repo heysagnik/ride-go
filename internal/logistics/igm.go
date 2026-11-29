@@ -3,10 +3,12 @@ package logistics
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/omni/ride/internal/platform/db"
+	"github.com/omni/ride/internal/platform/jobs"
 )
 
 // Issue and grievance management (IGM 2.0): a buyer app complains about a delivery and we answer.
@@ -14,7 +16,7 @@ const (
 	issueProcessing = "PROCESSING"
 	issueClosed     = "CLOSED"
 	issueResolved   = "RESOLVED"
-	issueEscalated  = "GRIEVANCE"
+	issueGrievance  = "GRIEVANCE"
 
 	ourActorID = "OMNI-NP"
 
@@ -127,51 +129,101 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 		return nil, refuse(codeIssueDuplicate, "an open complaint already exists for this order and category")
 	}
 
-	// A complaint we already resolved or closed stays that way unless it is escalated.
-	status := issueProcessing
-	if f.Status == issueClosed || f.Status == issueResolved {
-		status = f.Status
+	var stored, level string
+	var offered []byte
+	err = s.pool.QueryRow(ctx, `SELECT status, level, resolutions FROM igm_issues WHERE bap_id = $1 AND issue_id = $2`, c.BapID, f.ID).
+		Scan(&stored, &level, &offered)
+	if err != nil && !db.IsNoRows(err) {
+		return nil, err
 	}
+
+	latest := f.Actions[len(f.Actions)-1]
+	latestID, _ := latest["id"].(string)
+	descriptor, _ := latest["descriptor"].(map[string]any)
+	code, _ := descriptor["code"].(string)
+
+	// Where this step leaves the complaint, and what we answer with.
+	status := issueProcessing
+	reply := map[string]string{"code": issueProcessing, "short_desc": issueAcknowledgedText}
+	var replyRef map[string]any
+	switch {
+	case stored == issueClosed || f.Status == issueClosed:
+		status = issueClosed
+	case code == "RESOLUTION_ACCEPTED" && len(offered) > len("[]"):
+		status = issueResolved
+		reply = map[string]string{"code": issueResolved, "short_desc": "Resolution accepted. Any refund is recorded and will be settled"}
+		if ref, _ := latest["ref_id"].(string); ref != "" {
+			replyRef = map[string]any{"ref_id": ref, "ref_type": "RESOLUTIONS"}
+		}
+	case f.Status == issueResolved:
+		status = issueResolved
+	}
+	if level == issueGrievance || code == "ESCALATED" {
+		level = issueGrievance
+	} else {
+		level = f.Level
+	}
+
 	document, err := json.Marshal(doc)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO igm_issues (bap_id, issue_id, bap_uri, transaction_id, order_id, category, status, level, document)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		ON CONFLICT (bap_id, issue_id) DO UPDATE SET bap_uri = $3, status = $7, level = $8, document = $9, updated_at = now()`,
-		c.BapID, f.ID, c.BapURI, c.TransactionID, orderID, f.Descriptor.Code, status, f.Level, document); err != nil {
+	replyContext := c
+	replyContext.BppID, replyContext.BppURI = s.cfg.SubscriberID, s.cfg.SubscriberURL
+	contextJSON, err := json.Marshal(replyContext)
+	if err != nil {
 		return nil, err
 	}
-
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO igm_issues (bap_id, issue_id, bap_uri, transaction_id, order_id, category, status, level, document, context)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (bap_id, issue_id) DO UPDATE SET bap_uri = $3, status = $7, level = $8, document = $9, context = $10, updated_at = now()`,
+		c.BapID, f.ID, c.BapURI, c.TransactionID, orderID, f.Descriptor.Code, status, level, document, contextJSON); err != nil {
+		return nil, err
+	}
 	for _, action := range f.Actions {
 		if err := s.addAction(ctx, c.BapID, f.ID, action); err != nil {
 			return nil, err
 		}
 	}
-	// Each step from the complainant is acknowledged once; closing needs no answer beyond the record.
-	if status != issueClosed {
-		last, _ := f.Actions[len(f.Actions)-1]["id"].(string)
-		ours := map[string]any{
-			"id":            "OMNI-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(c.BapID+"|"+f.ID+"|"+last)).String(),
-			"descriptor":    map[string]string{"code": issueProcessing, "short_desc": issueAcknowledgedText},
-			"updated_at":    stamp(s.now()),
-			"action_by":     ourActorID,
-			"actor_details": map[string]string{"name": s.cfg.SupportName},
+	if stored == "" {
+		slog.Warn("new delivery complaint", "bap", c.BapID, "issue", f.ID, "category", f.Descriptor.Code)
+	}
+
+	// Closing needs no answer. An accepted resolution is then reflected on the order itself.
+	if status == issueClosed {
+		if stored != issueClosed && len(offered) > len("[]") {
+			return nil, s.queue.Enqueue(ctx, jobPush, orderJob{ID: orderID, Action: "on_update", Issue: f.ID}, jobs.Options{MaxAttempts: 8})
 		}
-		if err := s.addAction(ctx, c.BapID, f.ID, ours); err != nil {
-			return nil, err
-		}
+		return nil, nil
+	}
+	// Each step from the complainant is answered once.
+	ours := map[string]any{
+		"id":            "OMNI-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(c.BapID+"|"+f.ID+"|"+latestID)).String(),
+		"descriptor":    reply,
+		"updated_at":    stamp(s.now()),
+		"action_by":     ourActorID,
+		"actor_details": map[string]string{"name": s.cfg.SupportName},
+	}
+	for k, v := range replyRef {
+		ours[k] = v
+	}
+	if err := s.addAction(ctx, c.BapID, f.ID, ours); err != nil {
+		return nil, err
 	}
 
 	current, err := s.renderIssue(ctx, c.BapID, f.ID)
 	if err != nil {
 		return nil, err
 	}
+	return issueMessage(current), nil
+}
+
+func issueMessage(current map[string]any) map[string]any {
 	return map[string]any{
 		"update_target": []any{map[string]string{"path": "issue.actions", "action": "APPENDED"}},
 		"issue":         current,
-	}, nil
+	}
 }
 
 func (s *Service) addAction(ctx context.Context, bapID, issueID string, action map[string]any) error {
@@ -189,9 +241,9 @@ func (s *Service) addAction(ctx context.Context, bapID, issueID string, action m
 // renderIssue writes the complaint as it stands, with the full trail and ourselves as respondent.
 func (s *Service) renderIssue(ctx context.Context, bapID, issueID string) (map[string]any, error) {
 	var status, level string
-	var document []byte
-	err := s.pool.QueryRow(ctx, `SELECT status, level, document FROM igm_issues WHERE bap_id = $1 AND issue_id = $2`, bapID, issueID).
-		Scan(&status, &level, &document)
+	var document, offered []byte
+	err := s.pool.QueryRow(ctx, `SELECT status, level, document, resolutions FROM igm_issues WHERE bap_id = $1 AND issue_id = $2`, bapID, issueID).
+		Scan(&status, &level, &document, &offered)
 	if db.IsNoRows(err) {
 		return nil, refuse(codeIssueUnknown, "issue does not exist")
 	}
@@ -236,6 +288,25 @@ func (s *Service) renderIssue(ctx context.Context, bapID, issueID string) (map[s
 	respondents, _ := doc["respondent_ids"].([]any)
 	if !slices.Contains(respondents, any(ourActorID)) {
 		respondents = append(respondents, ourActorID)
+	}
+	var resolutions []any
+	if err := json.Unmarshal(offered, &resolutions); err != nil {
+		return nil, err
+	}
+	if len(resolutions) > 0 {
+		doc["resolutions"], doc["resolver_ids"] = resolutions, []any{ourActorID}
+	}
+	// A grievance officer is named only when one has been appointed.
+	const groID = ourActorID + "-GRO"
+	if s.cfg.GROName != "" && (len(resolutions) > 0 || level == issueGrievance) && !slices.ContainsFunc(actors, func(a any) bool {
+		actor, _ := a.(map[string]any)
+		return actor["id"] == groID
+	}) {
+		actors = append(actors, map[string]any{"id": groID, "type": "COUNTERPARTY_NP_GRO", "info": map[string]any{
+			"org":     map[string]string{"name": s.cfg.SubscriberID + "::" + domain},
+			"contact": map[string]string{"phone": s.cfg.GROPhone, "email": s.cfg.GROEmail},
+			"person":  map[string]string{"name": s.cfg.GROName},
+		}})
 	}
 	doc["actors"], doc["respondent_ids"] = actors, respondents
 	doc["actions"], doc["last_action_id"] = actions, last

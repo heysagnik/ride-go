@@ -55,6 +55,12 @@ type Logistics struct {
 	SupportName  string
 	SupportPhone string
 	SupportEmail string
+	// The grievance redressal officer, named on offers and escalations.
+	GROName  string
+	GROPhone string
+	GROEmail string
+	// Opens the complaints desk at /admin/complaints; at least 32 characters.
+	AdminToken string
 
 	BaseFee       float64
 	BaseKm        float64
@@ -190,6 +196,10 @@ func Load() (*Config, error) {
 		SupportName:       get("LOGISTICS_SUPPORT_NAME", "Omni support"),
 		SupportPhone:      os.Getenv("LOGISTICS_SUPPORT_PHONE"),
 		SupportEmail:      os.Getenv("LOGISTICS_SUPPORT_EMAIL"),
+		GROName:           os.Getenv("LOGISTICS_GRO_NAME"),
+		GROPhone:          os.Getenv("LOGISTICS_GRO_PHONE"),
+		GROEmail:          os.Getenv("LOGISTICS_GRO_EMAIL"),
+		AdminToken:        os.Getenv("LOGISTICS_ADMIN_TOKEN"),
 		BaseFee:           getFloat("LOGISTICS_BASE_FEE", 30),
 		BaseKm:            getFloat("LOGISTICS_BASE_KM", 2),
 		PerKm:             getFloat("LOGISTICS_PER_KM", 8),

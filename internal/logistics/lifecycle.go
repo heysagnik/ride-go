@@ -125,6 +125,8 @@ func (s *Service) render(ctx context.Context, r *record) (map[string]any, error)
 type orderJob struct {
 	ID     string `json:"id"`
 	Action string `json:"action,omitempty"`
+	// Issue is the complaint an order update acts on.
+	Issue string `json:"issue,omitempty"`
 }
 
 // announce queues an unsolicited callback telling the buyer how the order now stands.
@@ -146,6 +148,10 @@ func (s *Service) push(ctx context.Context, raw json.RawMessage) error {
 	message, err := s.render(ctx, r)
 	if err != nil {
 		return err
+	}
+	if order, ok := message["order"].(map[string]any); ok && job.Issue != "" {
+		tags, _ := order["tags"].([]any)
+		order["tags"] = append(tags, map[string]any{"code": "igm_request", "list": []any{map[string]string{"code": "id", "value": job.Issue}}})
 	}
 	trimTags(message, job.Action)
 	c := requestContext{

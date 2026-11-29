@@ -78,6 +78,7 @@ func New(d Deps) (*Service, error) {
 	d.Queue.Register(jobProcess, s.process)
 	d.Queue.Register(jobPush, s.push)
 	d.Queue.Register(jobExpire, s.expire)
+	d.Queue.Register(jobIssuePush, s.pushIssue)
 	return s, nil
 }
 
@@ -243,6 +244,8 @@ func (s *Service) process(ctx context.Context, raw json.RawMessage) error {
 		body["error"] = map[string]string{"type": "DOMAIN-ERROR", "code": refused.code, "message": refused.message}
 	case err != nil:
 		return err
+	case message == nil:
+		return nil
 	default:
 		trimTags(message, reply.Action)
 		body["message"] = message

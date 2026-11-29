@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ import (
 	"github.com/omni/ride/internal/platform/httpx"
 	"github.com/omni/ride/internal/platform/maps"
 )
+
+const adminKey = "test-admin-key-0123456789-abcdefghij"
 
 func TestLogisticsQuoteAndBook(t *testing.T) {
 	skipShort(t)
@@ -62,6 +65,7 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 			SigningPrivateKey: base64.StdEncoding.EncodeToString(priv), SigningPublicKey: base64.StdEncoding.EncodeToString(pub),
 			RegistryURL: registry.URL, BaseFee: 30, BaseKm: 2, PerKm: 8, TaxPercent: 18, ReturnPercent: 50,
 			MaxWeightKg: 10, MaxDistanceKm: 8, OpenHour: 9, CloseHour: 21,
+			AdminToken: adminKey,
 		},
 		Pool: e.pool, Maps: maps.New("", nil), Queue: e.queue, Now: now, AppURL: "https://ride.test",
 	})
@@ -70,6 +74,7 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	}
 	router := chi.NewRouter()
 	router.Route("/logistics", svc.Mount)
+	router.Route("/admin/complaints", svc.MountComplaints)
 	var riderUser string
 	riderAPI := chi.NewRouter()
 	riderAPI.Use(func(next http.Handler) http.Handler {
@@ -395,8 +400,18 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 		t.Fatalf("trail: %v", next["actions"])
 	}
 	call("issue", complaint(issueID, orderID, "CLOSED", "A1", "A2", "A3"))
-	if closed := answer()["message"].(map[string]any)["issue"].(map[string]any); closed["status"] != "CLOSED" || len(closed["actions"].([]any)) != 5 {
-		t.Fatalf("closure: %v", closed)
+	// Closing is not answered, so wait for the record itself.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var status string
+		if err := e.pool.QueryRow(ctx, `SELECT status FROM igm_issues WHERE issue_id = $1`, issueID).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status == "CLOSED" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("complaint was not closed")
+		}
 	}
 	call("issue_status", map[string]any{"issue_id": issueID})
 	if got := callback("on_issue_status")["message"].(map[string]any)["issue"].(map[string]any); got["status"] != "CLOSED" {
@@ -409,6 +424,89 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	call("issue", complaint("ISSUE-"+uuid.NewString(), "no-such-order", "OPEN", "A1"))
 	if body := answer(); body["error"].(map[string]any)["code"] != "IGM002" {
 		t.Fatalf("unknown order: %v", body)
+	}
+
+	// ---- working a complaint ----------------------------------------------
+
+	second := "ISSUE-" + uuid.NewString()
+	step := func(status string, last map[string]any, earlier ...string) {
+		body := complaint(second, orderID, status, earlier...)
+		fields := body["issue"].(map[string]any)
+		fields["actions"] = append(fields["actions"].([]any), last)
+		call("issue", body)
+	}
+	entry := func(id, code, ref string) map[string]any {
+		return map[string]any{"id": id, "ref_id": ref, "descriptor": map[string]string{"code": code}, "action_by": "NP1"}
+	}
+	desk := func(method, path, key, body string) (int, map[string]any) {
+		req := httptest.NewRequest(method, "/admin/complaints/api"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	sent := func(action string) map[string]any {
+		return callback(action)["message"].(map[string]any)
+	}
+	latest := func(issue map[string]any) string {
+		all := issue["actions"].([]any)
+		return all[len(all)-1].(map[string]any)["descriptor"].(map[string]any)["code"].(string)
+	}
+
+	step("OPEN", entry("B1", "OPEN", ""))
+	sent("on_issue")
+	if code, _ := desk("GET", "/", "wrong", ""); code != 401 {
+		t.Fatalf("desk without the key: %d", code)
+	}
+	var ref string
+	_, listed := desk("GET", "/", adminKey, "")
+	for _, c := range listed["complaints"].([]any) {
+		if row := c.(map[string]any); row["issueId"] == second {
+			ref = row["ref"].(string)
+		}
+	}
+	if code, detail := desk("GET", "/"+ref, adminKey, ""); code != 200 || detail["delivery"] == nil {
+		t.Fatalf("detail: %d %v", code, detail)
+	}
+
+	if code, out := desk("POST", "/"+ref+"/request-info", adminKey, `{"question":"Please send a photo"}`); code != 200 {
+		t.Fatalf("request info: %d %v", code, out)
+	}
+	if got := sent("on_issue")["issue"].(map[string]any); latest(got) != "INFO_REQUESTED" {
+		t.Fatalf("question: %v", got)
+	}
+	step("PROCESSING", entry("B2", "INFO_PROVIDED", ""), "B1")
+	if got := sent("on_issue")["issue"].(map[string]any); latest(got) != "PROCESSING" {
+		t.Fatalf("after information: %v", got)
+	}
+
+	if code, _ := desk("POST", "/"+ref+"/propose", adminKey, `{"options":[{"code":"REFUND","note":"too much","refundAmount":100000}]}`); code != 400 {
+		t.Fatalf("a refund above the total was accepted: %d", code)
+	}
+	if code, out := desk("POST", "/"+ref+"/propose", adminKey,
+		`{"options":[{"code":"REFUND","note":"fee back","refundAmount":10},{"code":"NO_ACTION","note":"on time"}]}`); code != 200 {
+		t.Fatalf("propose: %d %v", code, out)
+	}
+	offer := sent("on_issue")["issue"].(map[string]any)
+	options := offer["resolutions"].([]any)
+	if latest(offer) != "RESOLUTION_PROPOSED" || len(options) != 3 {
+		t.Fatalf("offer: %v", offer)
+	}
+	chosen := options[1].(map[string]any)["id"].(string)
+	step("PROCESSING", entry("B3", "RESOLUTION_ACCEPTED", chosen), "B1", "B2")
+	if got := sent("on_issue")["issue"].(map[string]any); got["status"] != "RESOLVED" || latest(got) != "RESOLVED" {
+		t.Fatalf("acceptance: %v", got)
+	}
+	if code, _ := desk("POST", "/"+ref+"/resolve", adminKey, `{"note":"again"}`); code != 409 {
+		t.Fatalf("a resolved complaint was resolved again: %d", code)
+	}
+	step("CLOSED", entry("B4", "CLOSED", ""), "B1", "B2", "B3")
+	order := sent("on_update")["order"].(map[string]any)
+	tags, _ := json.Marshal(order["tags"])
+	if !strings.Contains(string(tags), "igm_request") || !strings.Contains(string(tags), second) {
+		t.Fatalf("order update: %s", tags)
 	}
 }
 
