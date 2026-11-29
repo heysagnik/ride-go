@@ -141,7 +141,11 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	fulfillments := []any{map[string]any{"id": "1", "type": "Delivery", "start": pickup, "end": drop}}
 	items := []any{map[string]any{"id": "I1", "fulfillment_id": "1"}}
 	call("init", map[string]any{"order": map[string]any{"provider": map[string]string{"id": "P1"}, "items": items, "fulfillments": fulfillments}})
-	quote := expect()["message"].(map[string]any)["order"].(map[string]any)["quote"].(map[string]any)
+	initialised := expect()["message"].(map[string]any)["order"].(map[string]any)
+	if list := initialised["tags"].([]any)[0].(map[string]any)["list"].([]any); len(list) != 1 || list[0].(map[string]any)["code"] != "static_terms" {
+		t.Fatalf("on_init may only carry static terms: %v", list)
+	}
+	quote := initialised["quote"].(map[string]any)
 	if got := quote["price"].(map[string]any)["value"]; got != price {
 		t.Fatalf("init price %v differs from search %v", got, price)
 	}
@@ -261,8 +265,18 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 
 	move("At-delivery", "", 200)
 	move("Order-delivered", "9876", 200)
-	if done := until("on_status", "Order-delivered"); done["state"] != "Completed" {
-		t.Fatalf("delivered order: %v", done["state"])
+	done := until("on_status", "Order-delivered")
+	if done["state"] != "Completed" || done["payment"].(map[string]any)["status"] == nil {
+		t.Fatalf("delivered order: %v", done)
+	}
+	if done["items"].([]any)[0].(map[string]any)["time"] == nil {
+		t.Fatalf("items need a delivery time: %v", done["items"])
+	}
+	forward := done["fulfillments"].([]any)[0].(map[string]any)
+	for _, end := range []string{"start", "end"} {
+		if forward[end].(map[string]any)["time"].(map[string]any)["timestamp"] == nil {
+			t.Fatalf("%s timestamp missing: %v", end, forward[end])
+		}
 	}
 	if res := e.do("GET", "/api/safety/share-trip/"+token, "", nil); res.JSON(t)["driver"] != nil {
 		t.Fatalf("the rider must be hidden once delivered: %s", res.Body)
@@ -286,8 +300,12 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	call("cancel", map[string]any{"order_id": orderID, "cancellation_reason_id": "001"})
 	cancelled := until("on_cancel", "RTO")
 	// Fee 30 or more, plus half of it again for the return.
-	forward, _ := strconv.ParseFloat(price, 64)
-	if want := fmt.Sprintf("%.2f", forward*1.5); owed(cancelled) != want {
+	legs := cancelled["fulfillments"].([]any)
+	if legs[1].(map[string]any)["start"] == nil || legs[0].(map[string]any)["tags"] == nil {
+		t.Fatalf("return needs its start time and event tag: %v", legs)
+	}
+	fee, _ := strconv.ParseFloat(price, 64)
+	if want := fmt.Sprintf("%.2f", fee*1.5); owed(cancelled) != want {
 		t.Fatalf("cancelled after pickup should owe %s, got %s", want, owed(cancelled))
 	}
 	if cancelled["state"] != "Cancelled" || len(cancelled["fulfillments"].([]any)) != 2 {

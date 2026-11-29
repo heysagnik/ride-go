@@ -224,6 +224,7 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusConflict, "The delivery changed. Refresh and try again.")
 		return
 	}
+	s.recordTime(ctx, id, body.State)
 	s.announce(ctx, id, "on_status")
 	httpx.JSON(w, http.StatusOK, map[string]string{"state": body.State})
 }

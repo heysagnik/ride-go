@@ -68,12 +68,9 @@ func (s *Service) serviceable(ctx context.Context, f fulfillment) (trip, error) 
 	return t, nil
 }
 
+// terms is what on_init publishes: the contract allows only the static terms there.
 func (s *Service) terms() map[string]any {
-	entry := func(code, value string) map[string]string { return map[string]string{"code": code, "value": value} }
-	return map[string]any{"code": "bpp_terms", "list": []any{
-		entry("max_liability", "1"), entry("max_liability_cap", "10000"), entry("mandatory_arbitration", "false"),
-		entry("court_jurisdiction", "Bengaluru"), entry("delay_interest", "0"), entry("static_terms", s.cfg.StaticTermsURL),
-	}}
+	return map[string]any{"code": "bpp_terms", "list": []any{map[string]string{"code": "static_terms", "value": s.cfg.StaticTermsURL}}}
 }
 
 func tat(now time.Time) map[string]string {
@@ -199,6 +196,7 @@ func (s *Service) initOrder(ctx context.Context, env envelope) (map[string]any, 
 	first["tags"] = []any{map[string]any{"code": "rider_check", "list": []any{
 		map[string]string{"code": "inline_check_for_rider", "value": "yes"},
 	}}}
+	complete(raw, first)
 	raw["quote"] = s.quote(t.fee)
 	raw["cancellation_terms"] = cancellationTerms(t.fee)
 	raw["tags"] = []any{s.terms()}
@@ -256,7 +254,6 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 	}
 
 	now := s.now().UTC()
-	stamp := func(t time.Time) string { return t.Format("2006-01-02T15:04:05.000Z") }
 	window := func(from, to int) map[string]string {
 		return map[string]string{"start": stamp(now.Add(time.Duration(from) * time.Minute)), "end": stamp(now.Add(time.Duration(to) * time.Minute))}
 	}
@@ -268,6 +265,8 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 		end["time"] = map[string]any{"range": window(pickupMinutes, tatMinutes)}
 	}
 	raw["cancellation_terms"] = cancellationTerms(quoted)
+	complete(raw, first)
+	fill(raw, "created_at", stamp(now))
 
 	document, err := json.Marshal(raw)
 	if err != nil {

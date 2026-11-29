@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omni/ride/internal/notify"
@@ -25,6 +26,9 @@ type record struct {
 	cancelledBy, reason                             *string
 	token                                           string
 	document                                        []byte
+	created                                         time.Time
+	pickedUpAt, deliveredAt                         *time.Time
+	returnStartedAt, returnedAt                     *time.Time
 }
 
 func newToken() (string, error) {
@@ -40,10 +44,12 @@ func (s *Service) load(ctx context.Context, where string, args ...any) (*record,
 	var r record
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, bap_id, bap_uri, order_id, transaction_id, city, state, driver_id::text, fee::float8,
-			returning_goods, cancelled_by, cancel_reason, track_token, document, return_charge::float8, cancel_charge::float8
+			returning_goods, cancelled_by, cancel_reason, track_token, document, return_charge::float8, cancel_charge::float8,
+			created_at, picked_up_at, delivered_at, return_started_at, returned_at
 		FROM logistics_orders WHERE `+where, args...).
 		Scan(&r.id, &r.bapID, &r.bapURI, &r.orderID, &r.transactionID, &r.city, &r.state, &r.driverID, &r.fee,
-			&r.returning, &r.cancelledBy, &r.reason, &r.token, &r.document, &r.returnCharge, &r.cancelCharge)
+			&r.returning, &r.cancelledBy, &r.reason, &r.token, &r.document, &r.returnCharge, &r.cancelCharge,
+			&r.created, &r.pickedUpAt, &r.deliveredAt, &r.returnStartedAt, &r.returnedAt)
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -75,9 +81,12 @@ func (s *Service) render(ctx context.Context, r *record) (map[string]any, error)
 	if r.returning {
 		// The forward shipment ends as RTO and a second fulfillment carries the return.
 		code = fulfillReturnState
-		doc["fulfillments"] = append(list, map[string]any{"id": fulfillReturn, "type": "RTO", "state": stateOf(r.state)})
+		doc["fulfillments"] = append(list, returnLeg(r))
+		tags, _ := first["tags"].([]any)
+		first["tags"] = append(tags, returnEvent(r))
 	}
 	first["state"] = stateOf(code)
+	s.annotate(doc, first, r)
 
 	if r.driverID != nil {
 		var name string
@@ -232,6 +241,7 @@ func (s *Service) cancel(ctx context.Context, env envelope) (map[string]any, err
 		if tag.RowsAffected() == 0 {
 			return nil, errors.New("order changed while cancelling")
 		}
+		s.recordTime(ctx, r.id, next)
 		s.tellRider(ctx, r.driverID, "Delivery cancelled", next)
 		if r, err = s.load(ctx, "id = $1", r.id); err != nil {
 			return nil, err
