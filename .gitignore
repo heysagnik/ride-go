@@ -1,0 +1,6 @@
+.env
+service-account.json
+/ride
+/ride.exe
+*.test
+coverage.out

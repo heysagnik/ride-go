@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ride
+      POSTGRES_PASSWORD: ride
+      POSTGRES_DB: ride
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ride"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  centrifugo:
+    image: centrifugo/centrifugo:v6
+    command: centrifugo --config=/etc/centrifugo/config.json
+    environment:
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:-dev-token-secret-change-me}
+      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:-dev-api-key-change-me}
+      CENTRIFUGO_ENGINE_TYPE: redis
+      CENTRIFUGO_ENGINE_REDIS_ADDRESS: redis://redis:6379
+    volumes: ["./deploy/centrifugo.json:/etc/centrifugo/config.json:ro"]
+    ports: ["8000:8000"]
+    depends_on: [redis]
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://ride:ride@db:5432/ride?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      CENTRIFUGO_URL: http://centrifugo:8000
+      CENTRIFUGO_API_KEY: ${CENTRIFUGO_API_KEY:-dev-api-key-change-me}
+      CENTRIFUGO_TOKEN_SECRET: ${CENTRIFUGO_TOKEN_SECRET:-dev-token-secret-change-me}
+    ports: ["3000:3000"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+      centrifugo: {condition: service_started}
+
+volumes:
+  pgdata:
