@@ -82,7 +82,7 @@ func New(d Deps) (*Service, error) {
 }
 
 func (s *Service) Mount(r chi.Router) {
-	for _, action := range []string{"search", "init", "confirm", "status", "track", "cancel", "update"} {
+	for _, action := range []string{"search", "init", "confirm", "status", "track", "cancel", "update", "issue", "issue_status"} {
 		r.Post("/"+action, s.inbound(action))
 	}
 	r.Post("/on_subscribe", s.onSubscribe)
@@ -136,7 +136,9 @@ func (s *Service) inbound(action string) http.HandlerFunc {
 			return
 		}
 		c := env.Context
-		if c.Domain != domain || c.Action != action || c.CoreVersion != coreVersion ||
+		// Complaints may carry the IGM version instead of the delivery contract's.
+		versionOK := c.CoreVersion == coreVersion || isIssueAction(action) && c.CoreVersion == igmCoreVersion
+		if c.Domain != domain || c.Action != action || !versionOK ||
 			c.BapID == "" || c.BapURI == "" || c.TransactionID == "" || c.MessageID == "" ||
 			(c.BppID != "" && c.BppID != s.cfg.SubscriberID) {
 			nack(w, http.StatusBadRequest, "CONTEXT-ERROR", codeBadRequest, "invalid context")
@@ -211,6 +213,10 @@ func (s *Service) process(ctx context.Context, raw json.RawMessage) error {
 		message, err = s.cancel(ctx, env)
 	case "update":
 		message, err = s.update(ctx, env)
+	case "issue":
+		message, err = s.issue(ctx, env)
+	case "issue_status":
+		message, err = s.issueStatus(ctx, env)
 	default:
 		return nil
 	}

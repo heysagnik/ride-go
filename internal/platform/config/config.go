@@ -51,6 +51,10 @@ type Logistics struct {
 	NetworkPublicKey  string
 	RegistryURL       string
 	StaticTermsURL    string
+	// Shown to other participants as our contact on complaints.
+	SupportName  string
+	SupportPhone string
+	SupportEmail string
 
 	BaseFee       float64
 	BaseKm        float64
@@ -183,6 +187,9 @@ func Load() (*Config, error) {
 		NetworkPublicKey:  os.Getenv("LOGISTICS_NETWORK_ENCRYPTION_PUBLIC_KEY"),
 		RegistryURL:       strings.TrimRight(get("LOGISTICS_REGISTRY_URL", "https://preprod.registry.ondc.org"), "/"),
 		StaticTermsURL:    os.Getenv("LOGISTICS_STATIC_TERMS_URL"),
+		SupportName:       get("LOGISTICS_SUPPORT_NAME", "Omni support"),
+		SupportPhone:      os.Getenv("LOGISTICS_SUPPORT_PHONE"),
+		SupportEmail:      os.Getenv("LOGISTICS_SUPPORT_EMAIL"),
 		BaseFee:           getFloat("LOGISTICS_BASE_FEE", 30),
 		BaseKm:            getFloat("LOGISTICS_BASE_KM", 2),
 		PerKm:             getFloat("LOGISTICS_PER_KM", 8),

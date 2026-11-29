@@ -363,6 +363,53 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	move("RTO-Disposed", "", 200)
 	until("on_status", "RTO")
 	api("GET", "/jobs", "", 200)
+
+	// ---- complaints -------------------------------------------------------
+
+	issueID := "ISSUE-" + uuid.NewString()
+	complaint := func(id, order, status string, actions ...string) map[string]any {
+		list := []any{}
+		for _, a := range actions {
+			list = append(list, map[string]any{"id": a, "descriptor": map[string]string{"code": "OPEN"}, "action_by": "NP1"})
+		}
+		return map[string]any{"issue": map[string]any{
+			"id": id, "status": status, "level": "ISSUE", "descriptor": map[string]string{"code": "FLM01"},
+			"refs":    []any{map[string]string{"ref_type": "ORDER", "ref_id": order}, map[string]string{"ref_type": "FULFILLMENT", "ref_id": "1"}},
+			"actors":  []any{map[string]string{"id": "NP1", "type": "INTERFACING_NP"}},
+			"actions": list,
+		}}
+	}
+	answer := func() map[string]any {
+		return callback("on_issue")
+	}
+	call("issue", complaint(issueID, orderID, "OPEN", "A1"))
+	first := answer()["message"].(map[string]any)["issue"].(map[string]any)
+	trail := first["actions"].([]any)
+	if first["status"] != "PROCESSING" || len(trail) != 2 || first["respondent_ids"] == nil {
+		t.Fatalf("acknowledgement: %v", first)
+	}
+
+	// The next step keeps the earlier trail and is acknowledged once.
+	call("issue", complaint(issueID, orderID, "OPEN", "A1", "A2"))
+	if next := answer()["message"].(map[string]any)["issue"].(map[string]any); len(next["actions"].([]any)) != 4 {
+		t.Fatalf("trail: %v", next["actions"])
+	}
+	call("issue", complaint(issueID, orderID, "CLOSED", "A1", "A2", "A3"))
+	if closed := answer()["message"].(map[string]any)["issue"].(map[string]any); closed["status"] != "CLOSED" || len(closed["actions"].([]any)) != 5 {
+		t.Fatalf("closure: %v", closed)
+	}
+	call("issue_status", map[string]any{"issue_id": issueID})
+	if got := callback("on_issue_status")["message"].(map[string]any)["issue"].(map[string]any); got["status"] != "CLOSED" {
+		t.Fatalf("status: %v", got)
+	}
+	call("issue_status", map[string]any{"issue_id": "nope"})
+	if body := callback("on_issue_status"); body["error"].(map[string]any)["code"] != "IGM005" {
+		t.Fatalf("unknown issue: %v", body)
+	}
+	call("issue", complaint("ISSUE-"+uuid.NewString(), "no-such-order", "OPEN", "A1"))
+	if body := answer(); body["error"].(map[string]any)["code"] != "IGM002" {
+		t.Fatalf("unknown order: %v", body)
+	}
 }
 
 func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {
