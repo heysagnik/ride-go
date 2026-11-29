@@ -72,25 +72,37 @@ func parseIssue(message json.RawMessage) (issueFields, map[string]any, error) {
 	return f, raw.Issue, nil
 }
 
-// issueOrder finds the delivery a complaint is about and checks the other references against it.
-func (s *Service) issueOrder(ctx context.Context, bapID string, refs []issueRef) (string, error) {
+// issueOrder finds the delivery a complaint is about. A real order number is held to its fulfillment and item
+// ids. Otherwise the complaint's transaction identifies the order, within the same buyer app: ONDC's test buyer
+// sends placeholder ids.
+func (s *Service) issueOrder(ctx context.Context, bapID, transactionID string, refs []issueRef) (string, error) {
 	var orderRef string
+	var wrong error
 	for _, ref := range refs {
 		switch ref.Type {
 		case "ORDER":
 			orderRef = ref.ID
 		case "FULFILLMENT":
 			if ref.ID != fulfillForth && ref.ID != fulfillReturn {
-				return "", refuse(codeIssueFulfillment, "fulfillment does not exist")
+				wrong = refuse(codeIssueFulfillment, "fulfillment does not exist")
 			}
 		case "ITEM":
 			if ref.ID != itemForward && ref.ID != itemReturn {
-				return "", refuse(codeIssueItem, "item does not exist")
+				wrong = refuse(codeIssueItem, "item does not exist")
 			}
 		}
 	}
 	var id string
 	err := s.pool.QueryRow(ctx, `SELECT id::text FROM logistics_orders WHERE bap_id = $1 AND order_id = $2`, bapID, orderRef).Scan(&id)
+	if err == nil {
+		return id, wrong
+	}
+	if !db.IsNoRows(err) {
+		return "", err
+	}
+	err = s.pool.QueryRow(ctx, `
+		SELECT id::text FROM logistics_orders WHERE bap_id = $1 AND transaction_id = $2 ORDER BY created_at DESC LIMIT 1`,
+		bapID, transactionID).Scan(&id)
 	if db.IsNoRows(err) {
 		return "", refuse(codeIssueOrder, "order does not exist")
 	}
@@ -113,7 +125,7 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 		return nil, err
 	}
 	c := env.Context
-	orderID, err := s.issueOrder(ctx, c.BapID, f.Refs)
+	orderID, err := s.issueOrder(ctx, c.BapID, c.TransactionID, f.Refs)
 	if err != nil {
 		return nil, err
 	}

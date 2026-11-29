@@ -421,10 +421,15 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	if body := callback("on_issue_status"); body["error"].(map[string]any)["code"] != "IGM005" {
 		t.Fatalf("unknown issue: %v", body)
 	}
+	own := txn
+	txn = uuid.NewString()
 	call("issue", complaint("ISSUE-"+uuid.NewString(), "no-such-order", "OPEN", "A1"))
 	if body := answer(); body["error"].(map[string]any)["code"] != "IGM002" {
 		t.Fatalf("unknown order: %v", body)
 	}
+	txn = own
+	// Placeholder ids within the order's own transaction still find it.
+	call("issue", complaint("ISSUE-"+uuid.NewString(), "O1", "CLOSED", "A1"))
 
 	// ---- working a complaint ----------------------------------------------
 
