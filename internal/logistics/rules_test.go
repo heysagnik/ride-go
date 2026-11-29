@@ -41,3 +41,10 @@ func TestCancellationCharge(t *testing.T) {
 		}
 	}
 }
+
+func TestFreeCancellationStillHasLines(t *testing.T) {
+	s := &Service{cfg: config.Logistics{TaxPercent: 18}}
+	if lines := s.bill(0, 0)["breakup"].([]any); len(lines) != 2 {
+		t.Fatalf("breakup = %v", lines)
+	}
+}

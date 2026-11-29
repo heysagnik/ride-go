@@ -214,8 +214,10 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE logistics_orders SET state = $3, returning_goods = returning_goods OR $4,
-			return_charge = CASE WHEN $4 THEN $5 ELSE return_charge END, updated_at = now()
-		WHERE id = $1 AND state = $2`, id, state, body.State, body.State == stateReturning, s.returnCharge(fee))
+			return_charge = CASE WHEN $4 THEN $5 ELSE return_charge END,
+			cancelled_by = CASE WHEN $4 THEN COALESCE(cancelled_by, $6) ELSE cancelled_by END,
+			cancel_reason = CASE WHEN $4 THEN COALESCE(cancel_reason, $7) ELSE cancel_reason END, updated_at = now()
+		WHERE id = $1 AND state = $2`, id, state, body.State, body.State == stateReturning, s.returnCharge(fee), s.cfg.SubscriberID, reasonUndelivered)
 	if err != nil {
 		httpx.WriteErr(w, err)
 		return
@@ -225,7 +227,12 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordTime(ctx, id, body.State)
-	s.announce(ctx, id, "on_status")
+	// A return cancels the forward delivery, so the buyer hears about it as a cancellation.
+	callback := "on_status"
+	if body.State == stateReturning {
+		callback = "on_cancel"
+	}
+	s.announce(ctx, id, callback)
 	httpx.JSON(w, http.StatusOK, map[string]string{"state": body.State})
 }
 

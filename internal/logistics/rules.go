@@ -65,9 +65,6 @@ func (s *Service) cancellationCharge(state string, fee float64, reason string) (
 func (s *Service) bill(delivery, back float64) map[string]any {
 	var lines []any
 	add := func(item, kind string, total float64) {
-		if total <= 0 {
-			return
-		}
 		charge, tax := splitTax(total, s.cfg.TaxPercent)
 		for _, l := range []struct {
 			kind  string
@@ -76,10 +73,10 @@ func (s *Service) bill(delivery, back float64) map[string]any {
 			lines = append(lines, map[string]any{"@ondc/org/item_id": item, "@ondc/org/title_type": l.kind, "price": inr(l.value)})
 		}
 	}
+	// The delivery lines are required even when a free cancellation makes them zero.
 	add(itemForward, "delivery", delivery)
-	add(itemReturn, "rto", back)
-	if lines == nil {
-		lines = []any{}
+	if back > 0 {
+		add(itemReturn, "rto", back)
 	}
 	return map[string]any{"price": inr(delivery + back), "breakup": lines}
 }

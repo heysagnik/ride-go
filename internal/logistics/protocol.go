@@ -33,6 +33,7 @@ const (
 	codeCannotCancel    = "60009"
 	reasonNoRider       = "008"
 	reasonLate          = "007"
+	reasonUndelivered   = "013"
 )
 
 type requestContext struct {

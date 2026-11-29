@@ -320,6 +320,24 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 		t.Fatalf("return to origin: %v", cancelled)
 	}
 	move("RTO-Delivered", "", 200)
+	until("on_status", "RTO")
+
+	// A rider who cannot deliver starts the return, and the buyer gets a cancellation.
+	orderID = "LO-" + uuid.NewString()
+	confirm(price)
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM logistics_orders WHERE bap_id = $1 AND order_id = $2`, bapID, orderID).Scan(&deliveryID); err != nil {
+		t.Fatal(err)
+	}
+	api("POST", "/jobs/"+deliveryID+"/accept", "", 200)
+	move("At-pickup", "", 200)
+	move("Order-picked-up", "", 200)
+	move("Out-for-delivery", "", 200)
+	move("RTO-Initiated", "", 200)
+	failed := until("on_cancel", "RTO")
+	if failed["cancellation"] == nil || failed["state"] != "Cancelled" {
+		t.Fatalf("undeliverable order: %v", failed)
+	}
+	move("RTO-Delivered", "", 200)
 }
 
 func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {
