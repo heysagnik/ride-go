@@ -207,8 +207,8 @@ func Load() (*Config, error) {
 		ReturnPercent:     getFloat("LOGISTICS_RETURN_PERCENT", 50),
 		MaxWeightKg:       getFloat("LOGISTICS_MAX_WEIGHT_KG", 10),
 		MaxDistanceKm:     getFloat("LOGISTICS_MAX_DISTANCE_KM", 8),
-		OpenHour:          getInt("LOGISTICS_OPEN_HOUR", 9),
-		CloseHour:         getInt("LOGISTICS_CLOSE_HOUR", 21),
+		OpenHour:          getInt("LOGISTICS_OPEN_HOUR", 7),
+		CloseHour:         getInt("LOGISTICS_CLOSE_HOUR", 24),
 	}
 
 	if err := c.validate(); err != nil {
