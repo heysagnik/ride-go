@@ -44,6 +44,9 @@ type jobView struct {
 	ReturnToOrigin    bool    `json:"returnToOrigin"`
 	Pickup            place   `json:"pickup"`
 	Drop              place   `json:"drop"`
+	// On an offer to a rider who already has a job: what taking it adds.
+	ExtraKm      *float64 `json:"extraKm,omitempty"`
+	ExtraMinutes *float64 `json:"extraMinutes,omitempty"`
 }
 
 // placeOf reads an address from the stored order. Contacts are only given to the rider who has the job.
@@ -85,7 +88,7 @@ func (s *Service) driver(ctx context.Context, r *http.Request) (string, error) {
 	return id, err
 }
 
-// jobs returns the rider's open delivery and, if they have none, those waiting near them.
+// listJobs returns the rider's open deliveries, the order to visit their stops, and what else they can take.
 func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	driverID, err := s.driver(ctx, r)
@@ -94,8 +97,18 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lat, lng *float64
-	err = s.pool.QueryRow(ctx, `SELECT latitude::float8, longitude::float8 FROM driver_availability WHERE driver_id = $1 AND is_online`, driverID).Scan(&lat, &lng)
+	var online bool
+	err = s.pool.QueryRow(ctx, `SELECT latitude::float8, longitude::float8, is_online FROM driver_availability WHERE driver_id = $1`, driverID).Scan(&lat, &lng, &online)
 	if err != nil && !db.IsNoRows(err) {
+		httpx.WriteErr(w, err)
+		return
+	}
+	var at *geo.Point
+	if lat != nil && lng != nil {
+		at = &geo.Point{Lat: *lat, Lng: *lng}
+	}
+	open, err := openJobs(ctx, s.pool, driverID)
+	if err != nil {
 		httpx.WriteErr(w, err)
 		return
 	}
@@ -113,7 +126,7 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
-	var active *jobView
+	held := []jobView{}
 	available := []jobView{}
 	for rows.Next() {
 		var j jobView
@@ -127,10 +140,18 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		j.Pickup = placeOf(document, "start", pLat, pLng, mine)
 		j.Drop = placeOf(document, "end", dLat, dLng, mine)
+		pickup, drop := geo.Point{Lat: pLat, Lng: pLng}, geo.Point{Lat: dLat, Lng: dLng}
 		switch {
 		case mine:
-			active = &j
-		case lat != nil && lng != nil && geo.DistanceKm(geo.Point{Lat: *lat, Lng: *lng}, geo.Point{Lat: pLat, Lng: pLng}) <= riderRadiusKm:
+			held = append(held, j)
+		case online && at != nil && geo.DistanceKm(*at, pickup) <= riderRadiusKm:
+			extra, ok := takes(at, open, pickup, drop)
+			if !ok {
+				continue
+			}
+			if len(open) > 0 {
+				j.ExtraKm, j.ExtraMinutes = &extra.km, &extra.minutes
+			}
 			available = append(available, j)
 		}
 	}
@@ -138,10 +159,18 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, err)
 		return
 	}
-	if active != nil {
-		available = []jobView{}
+	stops := plan(at, open)
+	if stops == nil {
+		stops = []tripStop{}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"active": active, "available": available})
+	// "active" is the job of the next stop, which is all that earlier app versions read.
+	var active *jobView
+	for i := range held {
+		if len(stops) > 0 && held[i].ID == stops[0].JobID {
+			active = &held[i]
+		}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"active": active, "jobs": held, "stops": stops, "available": available})
 }
 
 func (s *Service) accept(w http.ResponseWriter, r *http.Request) {
@@ -156,20 +185,65 @@ func (s *Service) accept(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "Delivery not found")
 		return
 	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE logistics_orders SET driver_id = $2, state = $3, updated_at = now()
-		WHERE id = $1 AND driver_id IS NULL AND state = $4 AND NOT released_by @> ARRAY[$2::uuid]`, id, driverID, stateAssigned, stateSearching)
-	switch {
-	case db.IsUniqueViolation(err):
-		httpx.Error(w, http.StatusConflict, "Finish your current delivery first")
-	case err != nil:
+	if err := s.take(ctx, driverID, id); err != nil {
 		httpx.WriteErr(w, err)
-	case tag.RowsAffected() == 0:
-		httpx.Error(w, http.StatusConflict, "This delivery is no longer available")
-	default:
-		s.announce(ctx, id, "on_status")
-		httpx.JSON(w, http.StatusOK, map[string]string{"state": stateAssigned})
+		return
 	}
+	s.announce(ctx, id, "on_status")
+	httpx.JSON(w, http.StatusOK, map[string]string{"state": stateAssigned})
+}
+
+// take assigns a waiting delivery. The rider's row is locked so two accepts cannot both slip under the limit.
+func (s *Service) take(ctx context.Context, driverID, id string) error {
+	gone := httpx.NewStatusError(http.StatusConflict, "This delivery is no longer available")
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var at geo.Point
+	var lat, lng *float64
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM driver_profiles WHERE id = $1 FOR UPDATE`, driverID).Scan(new(string)); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `SELECT latitude::float8, longitude::float8 FROM driver_availability WHERE driver_id = $1`, driverID).Scan(&lat, &lng)
+	if err != nil && !db.IsNoRows(err) {
+		return err
+	}
+	var from *geo.Point
+	if lat != nil && lng != nil {
+		at = geo.Point{Lat: *lat, Lng: *lng}
+		from = &at
+	}
+	var pickup, drop geo.Point
+	err = tx.QueryRow(ctx, `
+		SELECT pickup_lat::float8, pickup_lng::float8, drop_lat::float8, drop_lng::float8 FROM logistics_orders
+		WHERE id = $1 AND driver_id IS NULL AND state = $2 AND NOT released_by @> ARRAY[$3::uuid]`, id, stateSearching, driverID).
+		Scan(&pickup.Lat, &pickup.Lng, &drop.Lat, &drop.Lng)
+	if db.IsNoRows(err) {
+		return gone
+	}
+	if err != nil {
+		return err
+	}
+	open, err := openJobs(ctx, tx, driverID)
+	if err != nil {
+		return err
+	}
+	if _, ok := takes(from, open, pickup, drop); !ok {
+		return httpx.NewStatusError(http.StatusConflict, "This delivery does not fit your current trip")
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE logistics_orders SET driver_id = $2, state = $3, updated_at = now()
+		WHERE id = $1 AND driver_id IS NULL AND state = $4`, id, driverID, stateAssigned, stateSearching)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return gone
+	}
+	return tx.Commit(ctx)
 }
 
 type advanceBody struct {

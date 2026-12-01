@@ -557,6 +557,35 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 		t.Fatalf("closing a no-action complaint sent %v", body["context"])
 	case <-time.After(3 * time.Second):
 	}
+
+	// ---- two deliveries on one trip ----------------------------------------
+
+	if _, err := e.pool.Exec(ctx, `UPDATE logistics_orders SET state = 'Cancelled' WHERE driver_id = $1 OR (driver_id IS NULL AND bap_id = $2)`,
+		rider.ProfileID, bapID); err != nil {
+		t.Fatal(err)
+	}
+	book := func() string {
+		t.Helper()
+		orderID = "LO-" + uuid.NewString()
+		confirm(price)
+		var id string
+		if err := e.pool.QueryRow(ctx, `SELECT id::text FROM logistics_orders WHERE bap_id = $1 AND order_id = $2`, bapID, orderID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	one, two, three := book(), book(), book()
+	api("POST", "/jobs/"+one+"/accept", "", 200)
+	offered := api("GET", "/jobs", "", 200)["available"].([]any)
+	if len(offered) == 0 || offered[0].(map[string]any)["extraKm"] == nil {
+		t.Fatalf("a job on the same route should be offered with what it adds: %v", offered)
+	}
+	api("POST", "/jobs/"+two+"/accept", "", 200)
+	board := api("GET", "/jobs", "", 200)
+	if len(board["jobs"].([]any)) != 2 || len(board["stops"].([]any)) != 4 || board["active"] == nil || len(board["available"].([]any)) != 0 {
+		t.Fatalf("two-delivery trip: %v", board)
+	}
+	api("POST", "/jobs/"+three+"/accept", "", 409)
 }
 
 func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {

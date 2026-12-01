@@ -18,20 +18,47 @@ const (
 	riderRadiusKm = 3.0
 )
 
-// riderFree reports whether a verified bike rider with no open delivery was recently seen near the pickup.
-func (s *Service) riderFree(ctx context.Context, pickup geo.Point) (bool, error) {
+// riderFree reports whether a recently seen bike rider near the pickup can take this delivery:
+// one with nothing to carry, or one it is on the way for.
+func (s *Service) riderFree(ctx context.Context, pickup, drop geo.Point) (bool, error) {
 	box := geo.BoundingBox(pickup, riderRadiusKm)
-	var free bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM driver_availability a JOIN driver_profiles p ON p.id = a.driver_id
-			WHERE a.is_online AND a.available_for_parcel AND a.updated_at >= now() - interval '15 minutes'
-			  AND p.is_verified AND p.vehicle_type = 'bike'
-			  AND a.latitude::float8 BETWEEN $1 AND $2 AND a.longitude::float8 BETWEEN $3 AND $4
-			  AND NOT EXISTS (SELECT 1 FROM logistics_orders o WHERE o.driver_id = p.id
-			                  AND o.state NOT IN ('Order-delivered', 'Cancelled', 'RTO-Delivered', 'RTO-Disposed')))`,
-		box.MinLat, box.MaxLat, box.MinLng, box.MaxLng).Scan(&free)
-	return free, err
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id::text, a.latitude::float8, a.longitude::float8
+		FROM driver_availability a JOIN driver_profiles p ON p.id = a.driver_id
+		WHERE a.is_online AND a.available_for_parcel AND a.updated_at >= now() - interval '15 minutes'
+		  AND p.is_verified AND p.vehicle_type = 'bike'
+		  AND a.latitude::float8 BETWEEN $1 AND $2 AND a.longitude::float8 BETWEEN $3 AND $4
+		LIMIT 50`, box.MinLat, box.MaxLat, box.MinLng, box.MaxLng)
+	if err != nil {
+		return false, err
+	}
+	type rider struct {
+		id string
+		at geo.Point
+	}
+	var riders []rider
+	for rows.Next() {
+		var r rider
+		if err := rows.Scan(&r.id, &r.at.Lat, &r.at.Lng); err != nil {
+			rows.Close()
+			return false, err
+		}
+		riders = append(riders, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, r := range riders {
+		open, err := openJobs(ctx, s.pool, r.id)
+		if err != nil {
+			return false, err
+		}
+		if _, ok := takes(&r.at, open, pickup, drop); ok {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type trip struct {
@@ -58,7 +85,7 @@ func (s *Service) serviceable(ctx context.Context, f fulfillment) (trip, error) 
 		return t, refuse(codeDropUnserved, "distance is beyond the serviceable limit")
 	}
 	t.fee = fee(s.cfg, t.distanceKm)
-	free, err := s.riderFree(ctx, t.pickup)
+	free, err := s.riderFree(ctx, t.pickup, t.drop)
 	if err != nil {
 		return t, err
 	}
@@ -245,7 +272,7 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 	if tagValue(f.Tags, "state", "ready_to_ship") == "" {
 		return nil, refuse(codeConditionsUnmet, "ready_to_ship is required")
 	}
-	free, err := s.riderFree(ctx, pickup)
+	free, err := s.riderFree(ctx, pickup, drop)
 	if err != nil {
 		return nil, err
 	}
