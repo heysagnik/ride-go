@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Delivery settlements</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 64rem; padding: 1rem; color: #17211b; }
+  button, input { font: inherit; padding: .4rem .6rem; }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 1.5rem; }
+  td, th { text-align: left; border-bottom: 1px solid #ddd; padding: .4rem; vertical-align: top; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  #error { color: #b00020; }
+  .tot td { font-weight: 600; }
+  .note { color: #555; }
+</style>
+</head>
+<body>
+<h1>Delivery settlements</h1>
+<p id="error" role="alert"></p>
+<form id="login">
+  <label>Admin key <input type="password" id="key" autocomplete="off" required></label>
+  <button>Open</button>
+</form>
+<main id="desk" hidden>
+  <h2>Riders to pay</h2>
+  <p class="note">Orders finished up to yesterday. Pay the rider by bank transfer first, then enter the bank reference here.</p>
+  <table><thead><tr><th>Rider</th><th>Account</th><th class="n">Orders</th><th class="n">Amount ₹</th><th>Since</th><th></th></tr></thead><tbody id="payouts"></tbody></table>
+
+  <h2>Buyer apps that owe us</h2>
+  <p class="note">Delivery fees not yet received from the buyer app. Enter the bank reference when their payment arrives.</p>
+  <table><thead><tr><th>Buyer app</th><th class="n">Orders</th><th class="n">Amount ₹</th><th>Oldest</th><th></th></tr></thead><tbody id="receivables"></tbody></table>
+
+  <h2>Last 30 days</h2>
+  <p class="note" id="fee"></p>
+  <table><thead><tr><th>Day</th><th class="n">Orders</th><th class="n">Billed ₹</th><th class="n">Omni ₹</th><th class="n">Riders ₹</th><th class="n">Riders unpaid ₹</th><th class="n">Not received ₹</th></tr></thead><tbody id="days"></tbody></table>
+  <p><button id="csv">Download CSV</button></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let key = sessionStorage.getItem('settlementsKey') || '';
+
+async function api(path, body) {
+  const res = await fetch('/admin/settlements/api' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Request failed');
+  return res;
+}
+const get = async path => (await api(path)).json();
+const money = v => Number(v).toFixed(2);
+
+// Names and ids can come from outside, so everything is written as text.
+function cells(list, extra) {
+  const tr = document.createElement('tr');
+  list.forEach(([v, cls]) => {
+    const td = document.createElement('td');
+    td.textContent = v ?? '';
+    if (cls) td.className = cls;
+    tr.append(td);
+  });
+  if (extra) { const td = document.createElement('td'); td.append(extra); tr.append(td); }
+  return tr;
+}
+function action(label, run) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = () => go(run);
+  return b;
+}
+async function go(fn) {
+  $('error').textContent = '';
+  try { await fn(); } catch (e) { $('error').textContent = e.message; }
+}
+
+async function load() {
+  const [{ payouts, today }, { receivables }, s] = await Promise.all([get('/payouts'), get('/receivables'), get('/summary')]);
+  $('login').hidden = true;
+  $('desk').hidden = false;
+  $('payouts').replaceChildren(...payouts.map(p => cells(
+    [[p.name + (p.phone ? ' · ' + p.phone : '')], [(p.accountHolder || '—') + ' · ' + (p.account || 'no account') + ' · ' + p.ifsc],
+     [p.orders, 'n'], [money(p.amount), 'n'], [p.oldest]],
+    action('Mark paid', async () => {
+      const reference = prompt('Bank reference (UTR) for ₹' + money(p.amount) + ' paid to ' + p.name);
+      if (!reference) return;
+      await api('/payouts/pay', { driverId: p.driverId, upTo: today, reference });
+      await load();
+    }))));
+  if (!payouts.length) $('payouts').replaceChildren(cells([['Nobody is owed anything right now.']]));
+  $('receivables').replaceChildren(...receivables.map(r => cells(
+    [[r.bapId], [r.orders, 'n'], [money(r.amount), 'n'], [r.oldest]],
+    action('Mark received', async () => {
+      const reference = prompt('Bank reference (UTR) for ₹' + money(r.amount) + ' received from ' + r.bapId);
+      if (!reference) return;
+      await api('/receivables/receive', { bapId: r.bapId, upTo: today, reference });
+      await load();
+    }))));
+  if (!receivables.length) $('receivables').replaceChildren(cells([['Nothing outstanding.']]));
+  $('fee').textContent = 'Omni keeps ' + s.platformFeePercent + '% of each fee; the rest goes to the rider.';
+  const rows = s.days.map(d => cells([[d.date], [d.orders, 'n'], [money(d.billable), 'n'], [money(d.platformFee), 'n'],
+    [money(d.riderAmount), 'n'], [money(d.riderUnpaid), 'n'], [money(d.notReceived), 'n']]));
+  const t = s.total;
+  const sum = cells([['Total'], [t.orders, 'n'], [money(t.billable), 'n'], [money(t.platformFee), 'n'],
+    [money(t.riderAmount), 'n'], [money(t.riderUnpaid), 'n'], [money(t.notReceived), 'n']]);
+  sum.className = 'tot';
+  $('days').replaceChildren(...rows, sum);
+}
+
+$('csv').onclick = () => go(async () => {
+  const blob = await (await api('/orders.csv')).blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'settlements.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+$('login').onsubmit = e => {
+  e.preventDefault();
+  key = $('key').value;
+  go(async () => { await load(); sessionStorage.setItem('settlementsKey', key); });
+};
+if (key) go(load);
+</script>
+</body>
+</html>

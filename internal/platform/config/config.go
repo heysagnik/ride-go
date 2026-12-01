@@ -61,6 +61,8 @@ type Logistics struct {
 	GROEmail string
 	// Opens the complaints desk at /admin/complaints; at least 32 characters.
 	AdminToken string
+	// Share of each delivery fee Omni keeps before paying the rider, in percent.
+	PlatformFeePercent float64
 
 	BaseFee       float64
 	BaseKm        float64
@@ -183,32 +185,33 @@ func Load() (*Config, error) {
 	}
 
 	c.Logistics = Logistics{
-		Enabled:           getBool("LOGISTICS_ENABLED", false),
-		SubscriberID:      os.Getenv("LOGISTICS_SUBSCRIBER_ID"),
-		SubscriberURL:     strings.TrimRight(os.Getenv("LOGISTICS_SUBSCRIBER_URL"), "/"),
-		UniqueKeyID:       os.Getenv("LOGISTICS_UNIQUE_KEY_ID"),
-		SigningPrivateKey: os.Getenv("LOGISTICS_SIGNING_PRIVATE_KEY"),
-		SigningPublicKey:  os.Getenv("LOGISTICS_SIGNING_PUBLIC_KEY"),
-		EncryptionPrivate: os.Getenv("LOGISTICS_ENCRYPTION_PRIVATE_KEY"),
-		NetworkPublicKey:  os.Getenv("LOGISTICS_NETWORK_ENCRYPTION_PUBLIC_KEY"),
-		RegistryURL:       strings.TrimRight(get("LOGISTICS_REGISTRY_URL", "https://preprod.registry.ondc.org"), "/"),
-		StaticTermsURL:    os.Getenv("LOGISTICS_STATIC_TERMS_URL"),
-		SupportName:       get("LOGISTICS_SUPPORT_NAME", "Omni support"),
-		SupportPhone:      os.Getenv("LOGISTICS_SUPPORT_PHONE"),
-		SupportEmail:      os.Getenv("LOGISTICS_SUPPORT_EMAIL"),
-		GROName:           os.Getenv("LOGISTICS_GRO_NAME"),
-		GROPhone:          os.Getenv("LOGISTICS_GRO_PHONE"),
-		GROEmail:          os.Getenv("LOGISTICS_GRO_EMAIL"),
-		AdminToken:        os.Getenv("LOGISTICS_ADMIN_TOKEN"),
-		BaseFee:           getFloat("LOGISTICS_BASE_FEE", 30),
-		BaseKm:            getFloat("LOGISTICS_BASE_KM", 2),
-		PerKm:             getFloat("LOGISTICS_PER_KM", 8),
-		TaxPercent:        getFloat("LOGISTICS_TAX_PERCENT", 18),
-		ReturnPercent:     getFloat("LOGISTICS_RETURN_PERCENT", 50),
-		MaxWeightKg:       getFloat("LOGISTICS_MAX_WEIGHT_KG", 10),
-		MaxDistanceKm:     getFloat("LOGISTICS_MAX_DISTANCE_KM", 8),
-		OpenHour:          getInt("LOGISTICS_OPEN_HOUR", 7),
-		CloseHour:         getInt("LOGISTICS_CLOSE_HOUR", 24),
+		Enabled:            getBool("LOGISTICS_ENABLED", false),
+		SubscriberID:       os.Getenv("LOGISTICS_SUBSCRIBER_ID"),
+		SubscriberURL:      strings.TrimRight(os.Getenv("LOGISTICS_SUBSCRIBER_URL"), "/"),
+		UniqueKeyID:        os.Getenv("LOGISTICS_UNIQUE_KEY_ID"),
+		SigningPrivateKey:  os.Getenv("LOGISTICS_SIGNING_PRIVATE_KEY"),
+		SigningPublicKey:   os.Getenv("LOGISTICS_SIGNING_PUBLIC_KEY"),
+		EncryptionPrivate:  os.Getenv("LOGISTICS_ENCRYPTION_PRIVATE_KEY"),
+		NetworkPublicKey:   os.Getenv("LOGISTICS_NETWORK_ENCRYPTION_PUBLIC_KEY"),
+		RegistryURL:        strings.TrimRight(get("LOGISTICS_REGISTRY_URL", "https://preprod.registry.ondc.org"), "/"),
+		StaticTermsURL:     os.Getenv("LOGISTICS_STATIC_TERMS_URL"),
+		SupportName:        get("LOGISTICS_SUPPORT_NAME", "Omni support"),
+		SupportPhone:       os.Getenv("LOGISTICS_SUPPORT_PHONE"),
+		SupportEmail:       os.Getenv("LOGISTICS_SUPPORT_EMAIL"),
+		GROName:            os.Getenv("LOGISTICS_GRO_NAME"),
+		GROPhone:           os.Getenv("LOGISTICS_GRO_PHONE"),
+		GROEmail:           os.Getenv("LOGISTICS_GRO_EMAIL"),
+		AdminToken:         os.Getenv("LOGISTICS_ADMIN_TOKEN"),
+		PlatformFeePercent: getFloat("LOGISTICS_PLATFORM_FEE_PERCENT", 0),
+		BaseFee:            getFloat("LOGISTICS_BASE_FEE", 30),
+		BaseKm:             getFloat("LOGISTICS_BASE_KM", 2),
+		PerKm:              getFloat("LOGISTICS_PER_KM", 8),
+		TaxPercent:         getFloat("LOGISTICS_TAX_PERCENT", 18),
+		ReturnPercent:      getFloat("LOGISTICS_RETURN_PERCENT", 50),
+		MaxWeightKg:        getFloat("LOGISTICS_MAX_WEIGHT_KG", 10),
+		MaxDistanceKm:      getFloat("LOGISTICS_MAX_DISTANCE_KM", 8),
+		OpenHour:           getInt("LOGISTICS_OPEN_HOUR", 7),
+		CloseHour:          getInt("LOGISTICS_CLOSE_HOUR", 24),
 	}
 
 	if err := c.validate(); err != nil {
