@@ -482,9 +482,21 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	if got := sent("on_issue")["issue"].(map[string]any); latest(got) != "INFO_REQUESTED" {
 		t.Fatalf("question: %v", got)
 	}
-	step("PROCESSING", entry("B2", "INFO_PROVIDED", ""), "B1")
-	if got := sent("on_issue")["issue"].(map[string]any); latest(got) != "PROCESSING" {
+	// A buyer may retell our steps under its own ids and name us its own way; neither is taken over.
+	echo := complaint(second, orderID, "PROCESSING", "B1")
+	fields := echo["issue"].(map[string]any)
+	fields["actors"] = append(fields["actors"].([]any),
+		map[string]string{"id": "NP2", "type": "COUNTERPARTY_NP"}, map[string]string{"id": "NP2-GRO", "type": "COUNTERPARTY_NP_GRO"})
+	fields["actions"] = append(fields["actions"].([]any),
+		map[string]any{"id": "echoed", "action_by": "NP2", "descriptor": map[string]string{"code": "INFO_REQUESTED"}},
+		entry("B2", "INFO_PROVIDED", ""))
+	call("issue", echo)
+	got := sent("on_issue")["issue"].(map[string]any)
+	if latest(got) != "PROCESSING" {
 		t.Fatalf("after information: %v", got)
+	}
+	if raw, _ := json.Marshal(got); strings.Contains(string(raw), "NP2") || strings.Contains(string(raw), "echoed") {
+		t.Fatalf("their account of us was taken over: %s", raw)
 	}
 
 	if code, _ := desk("POST", "/"+ref+"/propose", adminKey, `{"options":[{"code":"REFUND","note":"too much","refundAmount":100000}]}`); code != 400 {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/omni/ride/internal/platform/db"
@@ -109,6 +109,20 @@ func (s *Service) issueOrder(ctx context.Context, bapID, transactionID string, r
 	return id, err
 }
 
+// counterparties returns the ids under which a copy of the complaint refers to us or our grievance officer.
+func counterparties(doc map[string]any) map[string]bool {
+	ids := map[string]bool{ourActorID: true}
+	actors, _ := doc["actors"].([]any)
+	for _, a := range actors {
+		actor, _ := a.(map[string]any)
+		id, _ := actor["id"].(string)
+		if kind, _ := actor["type"].(string); id != "" && strings.HasPrefix(kind, "COUNTERPARTY_NP") {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
 // ourActor is how we appear in a complaint.
 func (s *Service) ourActor() map[string]any {
 	return map[string]any{"id": ourActorID, "type": "COUNTERPARTY_NP", "info": map[string]any{
@@ -193,7 +207,11 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 		c.BapID, f.ID, c.BapURI, c.TransactionID, orderID, f.Descriptor.Code, status, level, document, contextJSON); err != nil {
 		return nil, err
 	}
+	ours := counterparties(doc)
 	for _, action := range f.Actions {
+		if by, _ := action["action_by"].(string); ours[by] {
+			continue
+		}
 		if err := s.addAction(ctx, c.BapID, f.ID, action); err != nil {
 			return nil, err
 		}
@@ -210,7 +228,7 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 		return nil, nil
 	}
 	// Each step from the complainant is answered once.
-	ours := map[string]any{
+	answer := map[string]any{
 		"id":            "OMNI-" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(c.BapID+"|"+f.ID+"|"+latestID)).String(),
 		"descriptor":    reply,
 		"updated_at":    stamp(s.now()),
@@ -218,9 +236,9 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 		"actor_details": map[string]string{"name": s.cfg.SupportName},
 	}
 	for k, v := range replyRef {
-		ours[k] = v
+		answer[k] = v
 	}
-	if err := s.addAction(ctx, c.BapID, f.ID, ours); err != nil {
+	if err := s.addAction(ctx, c.BapID, f.ID, answer); err != nil {
 		return nil, err
 	}
 
@@ -290,16 +308,22 @@ func (s *Service) renderIssue(ctx context.Context, bapID, issueID string) (map[s
 		return nil, err
 	}
 
-	actors, _ := doc["actors"].([]any)
-	if !slices.ContainsFunc(actors, func(a any) bool {
+	theirs := counterparties(doc)
+	listed, _ := doc["actors"].([]any)
+	var actors []any
+	for _, a := range listed {
 		actor, _ := a.(map[string]any)
-		return actor["id"] == ourActorID
-	}) {
-		actors = append(actors, s.ourActor())
+		if id, _ := actor["id"].(string); !theirs[id] {
+			actors = append(actors, a)
+		}
 	}
-	respondents, _ := doc["respondent_ids"].([]any)
-	if !slices.Contains(respondents, any(ourActorID)) {
-		respondents = append(respondents, ourActorID)
+	actors = append(actors, s.ourActor())
+	given, _ := doc["respondent_ids"].([]any)
+	respondents := []any{ourActorID}
+	for _, id := range given {
+		if name, _ := id.(string); !theirs[name] {
+			respondents = append(respondents, id)
+		}
 	}
 	var resolutions []any
 	if err := json.Unmarshal(offered, &resolutions); err != nil {
@@ -310,10 +334,7 @@ func (s *Service) renderIssue(ctx context.Context, bapID, issueID string) (map[s
 	}
 	// A grievance officer is named only when one has been appointed.
 	const groID = ourActorID + "-GRO"
-	if s.cfg.GROName != "" && (len(resolutions) > 0 || level == issueGrievance) && !slices.ContainsFunc(actors, func(a any) bool {
-		actor, _ := a.(map[string]any)
-		return actor["id"] == groID
-	}) {
+	if s.cfg.GROName != "" && (len(resolutions) > 0 || level == issueGrievance) {
 		actors = append(actors, map[string]any{"id": groID, "type": "COUNTERPARTY_NP_GRO", "info": map[string]any{
 			"org":     map[string]string{"name": s.cfg.SubscriberID + "::" + domain},
 			"contact": map[string]string{"phone": s.cfg.GROPhone, "email": s.cfg.GROEmail},
