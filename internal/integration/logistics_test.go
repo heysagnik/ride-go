@@ -525,6 +525,38 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	if !strings.Contains(string(tags), "igm_request") || !strings.Contains(string(tags), second) {
 		t.Fatalf("order update: %s", tags)
 	}
+
+	// Nothing to change on the order when all we offered was no action, whatever id the buyer names.
+	third := "ISSUE-" + uuid.NewString()
+	raise := func(status string, actions ...map[string]any) {
+		body := complaint(third, orderID, status)
+		fields := body["issue"].(map[string]any)
+		fields["descriptor"] = map[string]string{"code": "FLM02"}
+		for _, a := range actions {
+			fields["actions"] = append(fields["actions"].([]any), a)
+		}
+		call("issue", body)
+	}
+	raise("OPEN", entry("C1", "OPEN", ""))
+	sent("on_issue")
+	_, listed = desk("GET", "/", adminKey, "")
+	for _, c := range listed["complaints"].([]any) {
+		if row := c.(map[string]any); row["issueId"] == third {
+			ref = row["ref"].(string)
+		}
+	}
+	if code, out := desk("POST", "/"+ref+"/propose", adminKey, `{"options":[{"code":"NO_ACTION","note":"on time"}]}`); code != 200 {
+		t.Fatalf("propose no action: %d %v", code, out)
+	}
+	sent("on_issue")
+	raise("PROCESSING", entry("C2", "RESOLUTION_ACCEPTED", "R2"))
+	sent("on_issue")
+	raise("CLOSED", entry("C3", "CLOSED", ""))
+	select {
+	case body := <-callbacks:
+		t.Fatalf("closing a no-action complaint sent %v", body["context"])
+	case <-time.After(3 * time.Second):
+	}
 }
 
 func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25519.PrivateKey) {

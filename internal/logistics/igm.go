@@ -222,14 +222,17 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 
 	// Closing needs no answer. An accepted resolution is then reflected on the order itself.
 	if status == issueClosed {
-		// The order is only updated for an accepted offer that changes something.
+		// The order is only updated for an accepted offer that changes something. An accepted id we do not know
+		// (ONDC's test buyer sends its own) counts as whichever offer could change the order.
 		var changes bool
 		if err := s.pool.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM igm_actions a JOIN igm_issues i USING (bap_id, issue_id)
+				SELECT 1 FROM igm_actions a JOIN igm_issues i USING (bap_id, issue_id),
+				     jsonb_array_elements(i.resolutions) r
 				WHERE a.bap_id = $1 AND a.issue_id = $2 AND a.action->'descriptor'->>'code' = 'RESOLUTION_ACCEPTED'
-				  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(i.resolutions) r
-				                  WHERE r->>'id' = a.action->>'ref_id' AND r->'descriptor'->>'code' = 'NO_ACTION'))`,
+				  AND r->'descriptor'->>'code' NOT IN ('PARENT', 'NO_ACTION')
+				  AND (r->>'id' = a.action->>'ref_id' OR NOT EXISTS (
+				       SELECT 1 FROM jsonb_array_elements(i.resolutions) o WHERE o->>'id' = a.action->>'ref_id')))`,
 			c.BapID, f.ID).Scan(&changes); err != nil {
 			return nil, err
 		}
