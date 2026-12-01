@@ -339,6 +339,7 @@ func getCustomerProfile(d Deps) http.HandlerFunc {
 		err := d.Pool.QueryRow(r.Context(),
 			`SELECT id, full_name, email, phone, photo_url, role, created_at FROM users WHERE id = $1`, httpx.MustUser(r).ID).
 			Scan(&p.ID, &p.FullName, &p.Email, &p.Phone, &p.PhotoURL, &p.Role, &p.CreatedAt)
+		p.Role = httpx.MustUser(r).Role
 		if db.IsNoRows(err) {
 			httpx.Error(w, http.StatusNotFound, "User not found")
 			return

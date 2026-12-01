@@ -67,7 +67,7 @@ func (s *Service) lookup(ctx context.Context, token string) (*sessionData, error
 	var email *string
 	var verified *bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT s.user_id, s.expires_at, u.email, u.role, u.is_active, dp.is_verified
+		SELECT s.user_id, s.expires_at, u.email, COALESCE(s.role, u.role), u.is_active, dp.is_verified
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		LEFT JOIN driver_profiles dp ON dp.user_id = u.id
@@ -122,7 +122,8 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Service) CreateSession(ctx context.Context, userID string) (string, error) {
+// CreateSession signs the user in with a role of its own; empty follows the account's role.
+func (s *Service) CreateSession(ctx context.Context, userID, role string) (string, error) {
 	token, err := randomHex(48)
 	if err != nil {
 		return "", err
@@ -132,8 +133,8 @@ func (s *Service) CreateSession(ctx context.Context, userID string) (string, err
 		return "", err
 	}
 	if _, err := s.pool.Exec(ctx,
-		`INSERT INTO sessions (id, user_id, token, expires_at) VALUES ($1, $2, $3, $4)`,
-		id, userID, token, time.Now().Add(sessionTTL)); err != nil {
+		`INSERT INTO sessions (id, user_id, token, expires_at, role) VALUES ($1, $2, $3, $4, NULLIF($5, ''))`,
+		id, userID, token, time.Now().Add(sessionTTL), role); err != nil {
 		return "", err
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND expires_at < now()`, userID); err != nil {
@@ -179,17 +180,27 @@ func (s *Service) syncUser(ctx context.Context, id, email, role string, fullName
 		safeRole = "driver"
 	}
 
+	// Sessions from before roles were kept per session hold on to what they have now.
+	if _, err := s.pool.Exec(ctx, `UPDATE sessions s SET role = u.role FROM users u WHERE u.id = s.user_id AND u.id = $1 AND s.role IS NULL`, id); err != nil {
+		return nil, err
+	}
+
 	var u user
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO users (id, email, role, full_name, photo_url, last_login_at)
 		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), now())
 		ON CONFLICT (id) DO UPDATE SET
-			email = EXCLUDED.email, role = EXCLUDED.role, last_login_at = now(),
+			email = EXCLUDED.email, last_login_at = now(),
+			role = CASE WHEN users.role IN ('driver', 'admin') THEN users.role ELSE EXCLUDED.role END,
 			full_name = COALESCE(NULLIF($4, ''), users.full_name),
 			photo_url = COALESCE(NULLIF($5, ''), users.photo_url)
 		RETURNING id, role, full_name, phone`, id, email, safeRole, fullName, photoURL).Scan(&u.ID, &u.Role, &u.FullName, &u.Phone)
 	if err != nil {
 		return nil, err
+	}
+	// From here on Role is what this sign-in is for.
+	if u.Role != "admin" {
+		u.Role = safeRole
 	}
 
 	if fcmToken != "" {
@@ -258,7 +269,7 @@ func (s *Service) SyncProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sessionToken, err := s.CreateSession(ctx, u.ID)
+	sessionToken, err := s.CreateSession(ctx, u.ID, u.Role)
 	if err != nil {
 		httpx.WriteErr(w, err)
 		return
@@ -293,7 +304,8 @@ func (s *Service) Me(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, err)
 		return
 	}
-	if profile == nil {
+	// A customer sign-in is a customer even when the account also drives.
+	if profile == nil || u.Role == "customer" {
 		httpx.JSON(w, http.StatusOK, map[string]any{"user": u, "role": "customer"})
 		return
 	}
@@ -304,7 +316,7 @@ func (s *Service) Me(w http.ResponseWriter, r *http.Request) {
 func (s *Service) Refresh(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	old, _ := httpx.Bearer(r)
-	token, err := s.CreateSession(ctx, httpx.MustUser(r).ID)
+	token, err := s.CreateSession(ctx, httpx.MustUser(r).ID, httpx.MustUser(r).Role)
 	if err != nil {
 		httpx.WriteErr(w, err)
 		return

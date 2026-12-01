@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 	"time"
 
 	"github.com/omni/ride/internal/matching"
@@ -48,6 +50,61 @@ func TestSyncProfileCreatesSessionAndDriverProfile(t *testing.T) {
 	var active bool
 	if err := e.pool.QueryRow(context.Background(), `SELECT is_active FROM device_tokens WHERE token = 'fcm-token-1'`).Scan(&active); err != nil || !active {
 		t.Fatalf("fcm token should be stored: %v", err)
+	}
+}
+
+// One Google account used in both apps is a driver in one and a customer in the other.
+func TestEachSignInKeepsItsOwnRole(t *testing.T) {
+	skipShort(t)
+	e := shared
+	ctx := context.Background()
+	uid := "firebase-both-" + uuid.NewString()
+	signIn := func(role string) string {
+		t.Helper()
+		res := e.do("POST", "/api/auth/sync-profile", "fb|"+uid+"|"+uid+"@test.dev", map[string]any{"role": role, "fullName": "Both Apps"})
+		if res.Status != 200 || res.JSON(t)["role"] != role {
+			t.Fatalf("sign in as %s: %d %s", role, res.Status, res.Body)
+		}
+		return res.JSON(t)["sessionToken"].(string)
+	}
+	roleOf := func(token string) any {
+		t.Helper()
+		return e.do("GET", "/api/auth/me", token, nil).JSON(t)["role"]
+	}
+
+	driver := signIn("driver")
+	customer := signIn("customer")
+	if roleOf(driver) != "driver" || roleOf(customer) != "customer" {
+		t.Fatalf("roles: driver app %v, customer app %v", roleOf(driver), roleOf(customer))
+	}
+	var account string
+	if err := e.pool.QueryRow(ctx, `SELECT role FROM users WHERE id = $1`, uid).Scan(&account); err != nil || account != "driver" {
+		t.Fatalf("a driver account must not be demoted: %q %v", account, err)
+	}
+	if res := e.do("GET", "/api/customer/profile", customer, nil); res.Status != 200 || res.JSON(t)["role"] != "customer" {
+		t.Fatalf("customer profile: %d %s", res.Status, res.Body)
+	}
+	if res := e.do("GET", "/api/availability/status", customer, nil); res.Status != 403 {
+		t.Fatalf("a customer sign-in must not reach driver routes: %d", res.Status)
+	}
+	if res := e.do("GET", "/api/availability/status", driver, nil); res.Status != 200 {
+		t.Fatalf("the driver app stays a driver: %d %s", res.Status, res.Body)
+	}
+	renewed := e.do("POST", "/api/auth/refresh", customer, nil)
+	if renewed.Status != 200 || roleOf(renewed.JSON(t)["sessionToken"].(string)) != "customer" {
+		t.Fatalf("a refreshed session keeps its role: %d %s", renewed.Status, renewed.Body)
+	}
+
+	// An older session with no role of its own keeps the account's role when the other app signs in.
+	only := "firebase-old-" + uuid.NewString()
+	first := e.do("POST", "/api/auth/sync-profile", "fb|"+only+"|"+only+"@test.dev", map[string]any{"role": "customer"}).JSON(t)["sessionToken"].(string)
+	if _, err := e.pool.Exec(ctx, `UPDATE sessions SET role = NULL WHERE user_id = $1`, only); err != nil {
+		t.Fatal(err)
+	}
+	e.do("POST", "/api/auth/sync-profile", "fb|"+only+"|"+only+"@test.dev", map[string]any{"role": "driver"})
+	var pinned int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token = $1 AND role = 'customer'`, first).Scan(&pinned); err != nil || pinned != 1 {
+		t.Fatalf("the earlier customer session should stay one: %d %v", pinned, err)
 	}
 }
 
