@@ -222,7 +222,18 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 
 	// Closing needs no answer. An accepted resolution is then reflected on the order itself.
 	if status == issueClosed {
-		if stored != issueClosed && len(offered) > len("[]") {
+		// The order is only updated for an accepted offer that changes something.
+		var changes bool
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM igm_actions a JOIN igm_issues i USING (bap_id, issue_id)
+				WHERE a.bap_id = $1 AND a.issue_id = $2 AND a.action->'descriptor'->>'code' = 'RESOLUTION_ACCEPTED'
+				  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(i.resolutions) r
+				                  WHERE r->>'id' = a.action->>'ref_id' AND r->'descriptor'->>'code' = 'NO_ACTION'))`,
+			c.BapID, f.ID).Scan(&changes); err != nil {
+			return nil, err
+		}
+		if stored != issueClosed && changes {
 			return nil, s.queue.Enqueue(ctx, jobPush, orderJob{ID: orderID, Action: "on_update", Issue: f.ID}, jobs.Options{MaxAttempts: 8})
 		}
 		return nil, nil
