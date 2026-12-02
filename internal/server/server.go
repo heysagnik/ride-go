@@ -127,7 +127,6 @@ func New(d Deps) http.Handler {
 	if d.Logistics != nil {
 		r.Route("/logistics", d.Logistics.Mount)
 		r.Route("/admin/complaints", d.Logistics.MountComplaints)
-		r.Route("/admin/settlements", d.Logistics.MountSettlements)
 	}
 	if d.ONDC != nil {
 		r.Route("/ondc", d.ONDC.Mount)

@@ -85,7 +85,6 @@ Messages are `{"event": "<name>", "data": {…}}`. OTPs never travel on channels
 
 **Driver location.** Drivers send `POST /api/availability/location {lat,lng,speedKmh}` every few seconds. The server refreshes the Redis geo index, updates `driver_availability` (at most every 10 s per driver), and during a ride appends to `driver_location_history` (every 3 s) and publishes `driver_location` on the ride channel. The Node backend had no such write path, so tracking, ETA and share links used a stale position.
 
-Ably receives the same events while older app builds still listen there; leave `ABLY_API_KEY` empty to stop.
 
 ## Data
 

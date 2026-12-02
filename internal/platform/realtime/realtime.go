@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -20,21 +17,19 @@ type Publisher interface {
 	Publish(ctx context.Context, channel, event string, data any)
 }
 
-// Hub publishes to Centrifugo and, while older app builds still listen there, to Ably.
+// Hub publishes ride events, offers and driver location to Centrifugo.
 type Hub struct {
 	centrifugoURL string
 	apiKey        string
 	secret        []byte
-	ablyKey       string
 	http          *http.Client
 }
 
-func New(centrifugoURL, apiKey, secret, ablyKey string) *Hub {
+func New(centrifugoURL, apiKey, secret string) *Hub {
 	return &Hub{
 		centrifugoURL: centrifugoURL,
 		apiKey:        apiKey,
 		secret:        []byte(secret),
-		ablyKey:       ablyKey,
 		http:          &http.Client{Timeout: 3 * time.Second},
 	}
 }
@@ -42,26 +37,12 @@ func New(centrifugoURL, apiKey, secret, ablyKey string) *Hub {
 func (h *Hub) TokensEnabled() bool { return len(h.secret) > 0 }
 
 func (h *Hub) Publish(ctx context.Context, channel, event string, data any) {
-	var wg sync.WaitGroup
-	if h.centrifugoURL != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := h.publishCentrifugo(ctx, channel, event, data); err != nil {
-				slog.Error("centrifugo publish failed", "channel", channel, "event", event, "err", err)
-			}
-		}()
+	if h.centrifugoURL == "" {
+		return
 	}
-	if h.ablyKey != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := h.publishAbly(ctx, channel, event, data); err != nil {
-				slog.Error("ably publish failed", "channel", channel, "event", event, "err", err)
-			}
-		}()
+	if err := h.publishCentrifugo(ctx, channel, event, data); err != nil {
+		slog.Error("centrifugo publish failed", "channel", channel, "event", event, "err", err)
 	}
-	wg.Wait()
 }
 
 func (h *Hub) publishCentrifugo(ctx context.Context, channel, event string, data any) error {
@@ -79,25 +60,6 @@ func (h *Hub) publishCentrifugo(ctx context.Context, channel, event string, data
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-API-Key", h.apiKey)
 	req.Header.Set("Authorization", "apikey "+h.apiKey)
-	return h.do(req)
-}
-
-func (h *Hub) publishAbly(ctx context.Context, channel, event string, data any) error {
-	keyName, keySecret, ok := strings.Cut(h.ablyKey, ":")
-	if !ok {
-		return errors.New("ABLY_API_KEY must be in keyName:keySecret form")
-	}
-	body, err := json.Marshal(map[string]any{"name": event, "data": data})
-	if err != nil {
-		return err
-	}
-	endpoint := "https://rest.ably.io/channels/" + url.PathEscape(channel) + "/messages"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.SetBasicAuth(keyName, keySecret)
-	req.Header.Set("Content-Type", "application/json")
 	return h.do(req)
 }
 

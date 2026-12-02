@@ -181,7 +181,7 @@ func start() (*env, error) {
 
 	fb, _ := firebase.New(ctx, "", "")
 	store, _ := storage.New(storage.Settings{})
-	hub := realtime.New("", "", "test-secret", "")
+	hub := realtime.New("", "", "test-secret")
 	mapsClient := maps.New("", rdb)
 	queue := jobs.New(pool)
 	presenceStore := presence.New(rdb)

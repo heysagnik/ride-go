@@ -34,7 +34,7 @@ New fields are additive: `/ride/:id/track` adds `channel`; the public share link
 ## What apps must change
 
 1. **Driver app**: send `POST /api/availability/location` while online and during rides. Without it, tracking is as stale as before.
-2. **Both apps** (when ready to leave Ably): fetch `POST /api/realtime/token`, connect to Centrifugo, and fetch `POST /api/realtime/subscription-token` per channel. Until then the backend keeps publishing to Ably when `ABLY_API_KEY` is set. After adoption, raise `minVersion` in `/api/app/version` and drop the key.
+2. **Both apps** (when ready to leave Ably): fetch `POST /api/realtime/token`, connect to Centrifugo, and fetch `POST /api/realtime/subscription-token` per channel.
 3. Storage: KYC uploads go to S3-compatible storage instead of Uploadthing; existing document URLs keep working.
 
 ## Cutover plan

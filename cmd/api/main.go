@@ -137,7 +137,7 @@ func serve(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("object storage: %w", err)
 	}
 
-	hub := realtime.New(cfg.CentrifugoURL, cfg.CentrifugoAPIKey, cfg.CentrifugoSecret, cfg.AblyKey)
+	hub := realtime.New(cfg.CentrifugoURL, cfg.CentrifugoAPIKey, cfg.CentrifugoSecret)
 	mapsClient := maps.New(cfg.GoogleMapsKey, rdb)
 	queue := jobs.New(pool)
 	presenceStore := presence.New(rdb)
