@@ -53,6 +53,22 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 		callbacks <- body
 	}))
 	defer buyer.Close()
+
+	// ONDC's network observability API: everything we exchange is logged there, without personal details.
+	observed := make(chan map[string]any, 64)
+	observability := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if r.Header.Get("Authorization") != "Bearer no-token" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		select { // never hold up the server once the test has seen enough
+		case observed <- body:
+		default:
+		}
+		_, _ = w.Write([]byte(`{"message":"Successful"}`))
+	}))
+	defer observability.Close()
 	buyerKeys, err := ondc.NewKeys(bapID, bapKeyID, base64.StdEncoding.EncodeToString(buyerPriv),
 		base64.StdEncoding.EncodeToString(buyerPriv.Public().(ed25519.PublicKey)))
 	if err != nil {
@@ -65,7 +81,7 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 			SigningPrivateKey: base64.StdEncoding.EncodeToString(priv), SigningPublicKey: base64.StdEncoding.EncodeToString(pub),
 			RegistryURL: registry.URL, BaseFee: 30, BaseKm: 2, PerKm: 8, TaxPercent: 18, ReturnPercent: 50,
 			MaxWeightKg: 10, MaxDistanceKm: 8, OpenHour: 9, CloseHour: 21,
-			AdminToken: adminKey,
+			AdminToken: adminKey, NOURL: observability.URL, NOToken: "no-token",
 		},
 		Pool: e.pool, Maps: maps.New("", nil), Queue: e.queue, Now: now, AppURL: "https://ride.test",
 	})
@@ -139,6 +155,23 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	}
 
 	search(1, drop)
+	seen := map[string]map[string]any{}
+	for deadline := time.After(15 * time.Second); len(seen) < 4; {
+		select {
+		case body := <-observed:
+			seen[body["type"].(string)] = body
+		case <-deadline:
+			t.Fatalf("network observability got only %v", seen)
+		}
+	}
+	for _, typ := range []string{"search", "search_response", "on_search", "on_search_response"} {
+		if seen[typ] == nil {
+			t.Fatalf("network observability is missing %s: %v", typ, seen)
+		}
+	}
+	if ack := seen["search_response"]["data"].(map[string]any)["message"].(map[string]any)["ack"].(map[string]any)["status"]; ack != "ACK" {
+		t.Fatalf("our ACK should be logged: %v", seen["search_response"])
+	}
 	catalog := expect()["message"].(map[string]any)["catalog"].(map[string]any)
 	provider := catalog["bpp/providers"].([]any)[0].(map[string]any)
 	price := provider["items"].([]any)[0].(map[string]any)["price"].(map[string]any)["value"].(string)
@@ -429,7 +462,19 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	}
 	txn = own
 	// Placeholder ids within the order's own transaction still find it.
-	call("issue", complaint("ISSUE-"+uuid.NewString(), "O1", "CLOSED", "A1"))
+	placeholder := "ISSUE-" + uuid.NewString()
+	call("issue", complaint(placeholder, "O1", "CLOSED", "A1"))
+	// Closing is not answered: wait until it is recorded before opening the next complaint.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var status string
+		err := e.pool.QueryRow(ctx, `SELECT status FROM igm_issues WHERE issue_id = $1`, placeholder).Scan(&status)
+		if err == nil && status == "CLOSED" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("placeholder complaint was not closed: %q %v", status, err)
+		}
+	}
 
 	// ---- working a complaint ----------------------------------------------
 
@@ -453,7 +498,13 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 		return rec.Code, out
 	}
 	sent := func(action string) map[string]any {
-		return callback(action)["message"].(map[string]any)
+		t.Helper()
+		body := callback(action)
+		message, ok := body["message"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s carried no message: %v", action, body)
+		}
+		return message
 	}
 	latest := func(issue map[string]any) string {
 		all := issue["actions"].([]any)

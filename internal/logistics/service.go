@@ -80,12 +80,13 @@ func New(d Deps) (*Service, error) {
 	d.Queue.Register(jobPush, s.push)
 	d.Queue.Register(jobExpire, s.expire)
 	d.Queue.Register(jobIssuePush, s.pushIssue)
+	d.Queue.Register(jobObserve, s.pushObservation)
 	return s, nil
 }
 
 func (s *Service) Mount(r chi.Router) {
 	for _, action := range []string{"search", "init", "confirm", "status", "track", "cancel", "update", "issue", "issue_status"} {
-		r.Post("/"+action, s.inbound(action))
+		r.Post("/"+action, s.observed(action, s.inbound(action)))
 	}
 	r.Post("/on_subscribe", s.onSubscribe)
 }
@@ -278,10 +279,26 @@ func (s *Service) send(ctx context.Context, c requestContext, action string, bod
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", s.keys.AuthorizationHeader(raw, s.now(), outboundTTL))
 	status := 0
+	var answer []byte
 	resp, err := s.http.Do(req)
 	if err == nil {
 		status = resp.StatusCode
+		answer, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
+	}
+	logged := map[string]any{"context": body["context"], "message": body["message"]}
+	if e, ok := body["error"]; ok {
+		logged["error"] = e
+	}
+	switch {
+	case err != nil:
+		logged["error"] = techError(0, err.Error())
+	case status >= 400 && len(answer) == 0:
+		logged["error"] = techError(status, http.StatusText(status))
+	}
+	s.observe(ctx, action, logged)
+	if err == nil {
+		s.observe(ctx, action+"_response", syncReply(body["context"], answer))
 	}
 	if _, logErr := s.pool.Exec(context.WithoutCancel(ctx), `
 		INSERT INTO ondc_messages (transaction_id, message_id, bap_id, direction, action, payload, http_status)
