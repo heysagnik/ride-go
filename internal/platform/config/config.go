@@ -54,7 +54,9 @@ type Logistics struct {
 	// The request id the ONDC portal gives when registering; the verification page carries it signed.
 	SiteRequestID string
 	// Network observability: ONDC's log API and the bearer token from the participant portal. Off without a token.
-	NOURL   string
+	NOURL string
+	// Where buyer apps send reconciliation (RSF 2.0) calls; defaults to /rsf next to the subscriber URL.
+	RSFURL  string
 	NOToken string
 	// Shown to other participants as our contact on complaints.
 	SupportName  string
@@ -199,6 +201,7 @@ func Load() (*Config, error) {
 		SiteRequestID:     os.Getenv("LOGISTICS_SITE_REQUEST_ID"),
 		NOURL:             get("LOGISTICS_NO_URL", "https://analytics-api-pre-prod.aws.ondc.org/v1/api/push-txn-logs"),
 		NOToken:           os.Getenv("LOGISTICS_NO_TOKEN"),
+		RSFURL:            strings.TrimRight(os.Getenv("LOGISTICS_RSF_URL"), "/"),
 		SupportName:       get("LOGISTICS_SUPPORT_NAME", "Omni support"),
 		SupportPhone:      os.Getenv("LOGISTICS_SUPPORT_PHONE"),
 		SupportEmail:      os.Getenv("LOGISTICS_SUPPORT_EMAIL"),

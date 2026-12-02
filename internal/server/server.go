@@ -126,6 +126,7 @@ func New(d Deps) http.Handler {
 
 	if d.Logistics != nil {
 		r.Route("/logistics", d.Logistics.Mount)
+		r.Route("/rsf", d.Logistics.MountRSF)
 		r.Route("/admin/complaints", d.Logistics.MountComplaints)
 	}
 	if d.ONDC != nil {

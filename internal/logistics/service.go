@@ -81,6 +81,7 @@ func New(d Deps) (*Service, error) {
 	d.Queue.Register(jobExpire, s.expire)
 	d.Queue.Register(jobIssuePush, s.pushIssue)
 	d.Queue.Register(jobObserve, s.pushObservation)
+	d.Queue.Register(jobRecon, s.answerRecon)
 	return s, nil
 }
 
