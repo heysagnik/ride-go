@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -87,6 +88,18 @@ func (s *Service) Mount(r chi.Router) {
 		r.Post("/"+action, s.inbound(action))
 	}
 	r.Post("/on_subscribe", s.onSubscribe)
+}
+
+// SiteVerification is the page the ONDC registry reads to confirm we own the subscriber domain:
+// the request id from the portal, signed with our signing key.
+func (s *Service) SiteVerification(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.SiteRequestID == "" {
+		http.NotFound(w, nil)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprintf(w, `<html><head><meta name="ondc-site-verification" content="%s" /></head><body>ONDC Site Verification Page</body></html>`,
+		html.EscapeString(s.keys.SignRequestID(s.cfg.SiteRequestID)))
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

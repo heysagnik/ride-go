@@ -603,3 +603,27 @@ func newLogisticsRegistry(participant ed25519.PublicKey) (*httptest.Server, ed25
 		}})
 	})), priv
 }
+
+// The registry reads this page to confirm we own the domain: the portal's request id, signed with our key.
+func TestLogisticsSiteVerificationIsSigned(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	svc, err := logistics.New(logistics.Deps{
+		Config: config.Logistics{
+			Enabled: true, SubscriberID: "lsp.omni.test", SubscriberURL: "https://ride.test/logistics", UniqueKeyID: "log-uk",
+			SigningPrivateKey: base64.StdEncoding.EncodeToString(priv), SigningPublicKey: base64.StdEncoding.EncodeToString(pub),
+			RegistryURL: "https://registry.test", SiteRequestID: "req-123",
+		},
+		Pool: shared.pool, Maps: maps.New("", nil), Queue: shared.queue,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	svc.SiteVerification(rec, httptest.NewRequest("GET", "/ondc-site-verification.html", nil))
+	body := rec.Body.String()
+	start := strings.Index(body, `content="`) + len(`content="`)
+	sig, err := base64.StdEncoding.DecodeString(body[start : start+strings.Index(body[start:], `"`)])
+	if rec.Code != 200 || err != nil || !ed25519.Verify(pub, []byte("req-123"), sig) {
+		t.Fatalf("site verification must carry the request id signed with our key: %d %s", rec.Code, body)
+	}
+}

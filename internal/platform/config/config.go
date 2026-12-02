@@ -51,6 +51,8 @@ type Logistics struct {
 	NetworkPublicKey  string
 	RegistryURL       string
 	StaticTermsURL    string
+	// The request id the ONDC portal gives when registering; the verification page carries it signed.
+	SiteRequestID string
 	// Shown to other participants as our contact on complaints.
 	SupportName  string
 	SupportPhone string
@@ -191,6 +193,7 @@ func Load() (*Config, error) {
 		NetworkPublicKey:  os.Getenv("LOGISTICS_NETWORK_ENCRYPTION_PUBLIC_KEY"),
 		RegistryURL:       strings.TrimRight(get("LOGISTICS_REGISTRY_URL", "https://preprod.registry.ondc.org"), "/"),
 		StaticTermsURL:    os.Getenv("LOGISTICS_STATIC_TERMS_URL"),
+		SiteRequestID:     os.Getenv("LOGISTICS_SITE_REQUEST_ID"),
 		SupportName:       get("LOGISTICS_SUPPORT_NAME", "Omni support"),
 		SupportPhone:      os.Getenv("LOGISTICS_SUPPORT_PHONE"),
 		SupportEmail:      os.Getenv("LOGISTICS_SUPPORT_EMAIL"),

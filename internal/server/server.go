@@ -131,6 +131,8 @@ func New(d Deps) http.Handler {
 	if d.ONDC != nil {
 		r.Route("/ondc", d.ONDC.Mount)
 		r.Get("/ondc-site-verification.html", d.ONDC.SiteVerification)
+	} else if d.Logistics != nil {
+		r.Get("/ondc-site-verification.html", d.Logistics.SiteVerification)
 	}
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { httpx.Error(w, http.StatusNotFound, "Not found") })
