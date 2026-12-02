@@ -118,7 +118,7 @@ func TestReconAgreesOrShowsTheDifference(t *testing.T) {
 	}
 	reply := send(recon)
 	c := reply["context"].(map[string]any)
-	if c["action"] != "on_recon" || c["message_id"] != recon["context"].(map[string]any)["message_id"] || c["bpp_uri"] != "https://ride.test/rsf" {
+	if c["action"] != "on_recon" || c["message_id"] != recon["context"].(map[string]any)["message_id"] || c["bpp_uri"] != recon["context"].(map[string]any)["bpp_uri"] {
 		t.Fatalf("on_recon context must answer the recon: %v", c)
 	}
 	orders := reply["message"].(map[string]any)["orders"].([]any)

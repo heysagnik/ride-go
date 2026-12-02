@@ -73,7 +73,7 @@ func (s *Service) recon(w http.ResponseWriter, r *http.Request) {
 	}
 	c := req.Context
 	if c.Domain != rsfDomain || !rsfVersions[c.Version] || c.Action != "recon" || c.BapID == "" || c.BapURI == "" ||
-		c.TransactionID == "" || c.MessageID == "" || (c.BppID != "" && c.BppID != s.cfg.SubscriberID) || len(req.Message.Orders) == 0 {
+		c.TransactionID == "" || c.MessageID == "" || len(req.Message.Orders) == 0 {
 		nack(w, http.StatusBadRequest, "CONTEXT-ERROR", codeBadRequest, "invalid recon context or no orders")
 		return
 	}
@@ -235,7 +235,13 @@ func (s *Service) answerRecon(ctx context.Context, raw json.RawMessage) error {
 	now := s.now()
 	reply := c
 	reply.Action = "on_recon"
-	reply.BppID, reply.BppURI = s.cfg.SubscriberID, s.rsfURL()
+	// The answer carries the recon's own bpp fields back unchanged; we fill them only when they were left out.
+	if reply.BppID == "" {
+		reply.BppID = s.cfg.SubscriberID
+	}
+	if reply.BppURI == "" {
+		reply.BppURI = s.rsfURL()
+	}
 	reply.Timestamp = stamp(now)
 	if !(c.Timestamp < reply.Timestamp) {
 		reply.Timestamp = stamp(now.Add(time.Millisecond))
