@@ -94,23 +94,29 @@ func TestReconAgreesOrShowsTheDifference(t *testing.T) {
 			"version": "2.0.0", "action": "recon", "bap_id": bapID, "bap_uri": buyer.URL, "bpp_id": "lsp.omni.test", "bpp_uri": "https://ride.test/rsf",
 			"transaction_id": uuid.NewString(), "message_id": uuid.NewString(), "timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "ttl": "P1D",
 		},
-		"message": map[string]any{"orders": []any{order(matching, "50.00"), order(short, "35.00"), order("RO-unknown-"+uuid.NewString(), "10.00")}},
+		"message": map[string]any{"orders": []any{order(matching, "50.00"), order(short, "35.00")}},
 	}
-	raw, _ := json.Marshal(recon)
-	req := httptest.NewRequest("POST", "/rsf/recon", bytes.NewReader(raw))
-	req.Header.Set("Authorization", buyerKeys.AuthorizationHeader(raw, time.Now(), 5*time.Minute))
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("recon: %d %s", rec.Code, rec.Body.String())
+	send := func(recon map[string]any) map[string]any {
+		t.Helper()
+		ctxt := recon["context"].(map[string]any)
+		ctxt["message_id"], ctxt["timestamp"] = uuid.NewString(), time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+		raw, _ := json.Marshal(recon)
+		req := httptest.NewRequest("POST", "/rsf/recon", bytes.NewReader(raw))
+		req.Header.Set("Authorization", buyerKeys.AuthorizationHeader(raw, time.Now(), 5*time.Minute))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("recon: %d %s", rec.Code, rec.Body.String())
+		}
+		select {
+		case reply := <-answers:
+			return reply
+		case <-time.After(15 * time.Second):
+			t.Fatal("no on_recon")
+			return nil
+		}
 	}
-
-	var reply map[string]any
-	select {
-	case reply = <-answers:
-	case <-time.After(15 * time.Second):
-		t.Fatal("no on_recon")
-	}
+	reply := send(recon)
 	c := reply["context"].(map[string]any)
 	if c["action"] != "on_recon" || c["message_id"] != recon["context"].(map[string]any)["message_id"] || c["bpp_uri"] != "https://ride.test/rsf" {
 		t.Fatalf("on_recon context must answer the recon: %v", c)
@@ -130,9 +136,26 @@ func TestReconAgreesOrShowsTheDifference(t *testing.T) {
 	if differs["recon_accord"] != false || differs["amount"].(map[string]any)["value"] != "40.00" || amount["value"] != "40.00" || amount["diff_value"] != "5.00" {
 		t.Fatalf("a short order shows our figure and the difference: %v", differs)
 	}
-	for id, o := range byID {
-		if id != matching && id != short && o["recon_accord"] != false {
-			t.Fatalf("an order we do not know cannot be agreed: %v", o)
-		}
+
+	// Version 2.1.0 names the settlement state per side and carries the order quote.
+	v21 := order(matching, "50.00")
+	st := v21["settlements"].([]any)[0].(map[string]any)
+	delete(st, "status")
+	st["receiver_status"], st["counterparty_id"] = "PENDING", "lsp.omni.test"
+	delete(v21, "amount")
+	v21["status"], v21["quote"] = "COMPLETED", map[string]any{"price": map[string]string{"currency": "INR", "value": "50.00"}}
+	recon["context"].(map[string]any)["version"] = "2.1.0"
+	recon["message"] = map[string]any{"orders": []any{v21}}
+	got := send(recon)["message"].(map[string]any)["orders"].([]any)[0].(map[string]any)
+	gs := got["settlements"].([]any)[0].(map[string]any)
+	if got["recon_accord"] != true || gs["collector_status"] != "PENDING" || gs["due_date"] == nil || got["quote"] == nil {
+		t.Fatalf("2.1.0 agreement keeps the quote and gives both statuses and a due date: %v", got)
+	}
+
+	// An order we have never seen is refused with 70030, not argued about.
+	recon["context"].(map[string]any)["version"] = "2.0.0"
+	recon["message"] = map[string]any{"orders": []any{order("RO-unknown-"+uuid.NewString(), "10.00")}}
+	if unknown := send(recon); unknown["error"].(map[string]any)["code"] != "70030" || unknown["message"] != nil {
+		t.Fatalf("an unknown order gets error 70030: %v", unknown)
 	}
 }

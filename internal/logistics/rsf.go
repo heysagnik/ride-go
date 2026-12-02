@@ -22,7 +22,6 @@ import (
 
 const (
 	rsfDomain   = "ONDC:NTS10"
-	rsfVersion  = "2.0.0"
 	jobRecon    = "logistics_recon"
 	reconWindow = 7 * 24 * time.Hour // when we expect an unpaid amount, counted from the delivery
 )
@@ -49,37 +48,13 @@ type rsfContext struct {
 	TTL           string `json:"ttl"`
 }
 
-type rsfMoney struct {
-	Currency  string `json:"currency"`
-	Value     string `json:"value"`
-	DiffValue string `json:"diff_value,omitempty"`
-}
-
-type rsfSettlement struct {
-	ID                string   `json:"id"`
-	PaymentID         string   `json:"payment_id"`
-	Status            string   `json:"status"`
-	Amount            rsfMoney `json:"amount"`
-	Commission        rsfMoney `json:"commission"`
-	WithholdingAmount rsfMoney `json:"withholding_amount"`
-	TCS               rsfMoney `json:"tcs"`
-	TDS               rsfMoney `json:"tds"`
-	SettlementRefNo   string   `json:"settlement_ref_no,omitempty"`
-	DueDate           string   `json:"due_date,omitempty"`
-	UpdatedAt         string   `json:"updated_at"`
-}
-
-type rsfOrder struct {
-	ID          string          `json:"id"`
-	Amount      rsfMoney        `json:"amount"`
-	ReconAccord *bool           `json:"recon_accord,omitempty"`
-	Settlements []rsfSettlement `json:"settlements"`
-}
+// rsfVersions are the reconciliation versions we answer; 2.1.0 carries the order quote and per-side statuses.
+var rsfVersions = map[string]bool{"2.0.0": true, "2.1.0": true}
 
 type reconRequest struct {
 	Context rsfContext `json:"context"`
 	Message struct {
-		Orders []rsfOrder `json:"orders"`
+		Orders []map[string]any `json:"orders"`
 	} `json:"message"`
 }
 
@@ -97,7 +72,7 @@ func (s *Service) recon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := req.Context
-	if c.Domain != rsfDomain || c.Version != rsfVersion || c.Action != "recon" || c.BapID == "" || c.BapURI == "" ||
+	if c.Domain != rsfDomain || !rsfVersions[c.Version] || c.Action != "recon" || c.BapID == "" || c.BapURI == "" ||
 		c.TransactionID == "" || c.MessageID == "" || (c.BppID != "" && c.BppID != s.cfg.SubscriberID) || len(req.Message.Orders) == 0 {
 		nack(w, http.StatusBadRequest, "CONTEXT-ERROR", codeBadRequest, "invalid recon context or no orders")
 		return
@@ -126,19 +101,20 @@ type ourView struct {
 	found     bool
 	amount    float64
 	completed time.Time
-	received  bool
 	reference string
 }
 
 func (s *Service) ourView(ctx context.Context, bapID, orderID string) (ourView, error) {
 	var v ourView
 	var ref *string
+	// The collector's id on the settlement network can differ from its delivery id, so an order id alone is enough when it is unique.
 	err := s.pool.QueryRow(ctx, `
 		SELECT (CASE WHEN o.state = 'Cancelled' THEN COALESCE(o.cancel_charge, 0) ELSE o.fee END + o.return_charge)::float8,
-			COALESCE(o.returned_at, o.delivered_at, o.updated_at),
-			COALESCE(x.receivable_status = 'received', false), x.received_ref
+			COALESCE(o.returned_at, o.delivered_at, o.updated_at), x.received_ref
 		FROM logistics_orders o LEFT JOIN logistics_settlements x ON x.order_id = o.id
-		WHERE o.bap_id = $1 AND o.order_id = $2`, bapID, orderID).Scan(&v.amount, &v.completed, &v.received, &ref)
+		WHERE o.order_id = $2 AND (o.bap_id = $1 OR NOT EXISTS (
+			SELECT 1 FROM logistics_orders d WHERE d.order_id = $2 AND d.id <> o.id))
+		ORDER BY (o.bap_id = $1) DESC LIMIT 1`, bapID, orderID).Scan(&v.amount, &v.completed, &ref)
 	if db.IsNoRows(err) {
 		return v, nil
 	}
@@ -151,62 +127,102 @@ func (s *Service) ourView(ctx context.Context, bapID, orderID string) (ourView, 
 
 func money2(v float64) string { return strconv.FormatFloat(math.Round(v*100)/100, 'f', 2, 64) }
 
-func parseMoney(m rsfMoney) float64 {
-	v, _ := strconv.ParseFloat(m.Value, 64)
+func value(m any) float64 {
+	obj, _ := m.(map[string]any)
+	s, _ := obj["value"].(string)
+	v, _ := strconv.ParseFloat(s, 64)
 	return v
 }
 
-// answerOrder compares one order and returns our side of it.
-func (s *Service) answerOrder(ctx context.Context, bapID string, in rsfOrder, now time.Time) (rsfOrder, error) {
-	view, err := s.ourView(ctx, bapID, in.ID)
-	if err != nil {
-		return rsfOrder{}, err
-	}
-	theirs := 0.0
-	for _, st := range in.Settlements {
-		theirs += parseMoney(st.Amount)
-	}
-	ours := theirs
-	if view.found {
-		ours = view.amount
-	}
-	agreed := view.found && math.Abs(ours-theirs) < 0.005 && math.Abs(parseMoney(in.Amount)-theirs) < 0.005
+var rsfMoneyFields = []string{"amount", "commission", "withholding_amount", "tcs", "tds"}
 
-	out := rsfOrder{ID: in.ID, Amount: rsfMoney{Currency: "INR", Value: money2(ours)}, ReconAccord: &agreed}
-	if len(in.Settlements) == 0 {
-		in.Settlements = []rsfSettlement{{ID: "S-" + in.ID, PaymentID: in.ID, Status: "TO_BE_INITIATED"}}
+// settlementStatus reads the settlement's state, named "status" in 2.0.0 and "receiver_status" in 2.1.0.
+func settlementStatus(st map[string]any) string {
+	if s, ok := st["receiver_status"].(string); ok {
+		return s
 	}
+	s, _ := st["status"].(string)
+	return s
+}
+
+func unsettled(st map[string]any) bool {
+	s := settlementStatus(st)
+	return s == "PENDING" || s == "TO_BE_INITIATED"
+}
+
+// answerOrder compares one order with our books and writes our side into it: agreed, or our
+// amounts with the difference. Everything the buyer app sent is kept.
+func (s *Service) answerOrder(order map[string]any, view ourView, version string, now time.Time) bool {
+	settlements, _ := order["settlements"].([]any)
+	theirs := 0.0
+	for _, raw := range settlements {
+		st, _ := raw.(map[string]any)
+		theirs += value(st["amount"])
+	}
+	diff := view.amount - theirs
+	agreed := math.Abs(diff) < 0.005
+	if version == "2.0.0" {
+		agreed = agreed && math.Abs(value(order["amount"])-theirs) < 0.005
+		order["amount"] = map[string]any{"currency": "INR", "value": money2(view.amount)}
+	}
+	order["recon_accord"] = agreed
+
 	due := view.completed.Add(reconWindow)
-	if !view.found || due.Before(now) {
+	if due.Before(now) {
 		due = now.Add(24 * time.Hour)
 	}
-	for i, st := range in.Settlements {
-		zero := func(m rsfMoney) rsfMoney {
-			if m.Value == "" {
-				return rsfMoney{Currency: "INR", Value: "0.00"}
-			}
-			return rsfMoney{Currency: "INR", Value: money2(parseMoney(m))}
+	adjusted := false
+	for _, raw := range settlements {
+		st, ok := raw.(map[string]any)
+		if !ok {
+			continue
 		}
-		st.Amount, st.Commission, st.WithholdingAmount, st.TCS, st.TDS =
-			zero(st.Amount), zero(st.Commission), zero(st.WithholdingAmount), zero(st.TCS), zero(st.TDS)
-		if !agreed && i == 0 {
-			// Our total differs: carry the whole difference on the first settlement, so the settlements still add up to the order.
-			corrected := parseMoney(st.Amount) + (ours - theirs)
-			st.Amount = rsfMoney{Currency: "INR", Value: money2(math.Max(corrected, 0)), DiffValue: money2(math.Abs(ours - theirs))}
+		open := unsettled(st)
+		for _, f := range rsfMoneyFields {
+			m, _ := st[f].(map[string]any)
+			if m == nil {
+				m = map[string]any{}
+			}
+			m["currency"], m["value"] = "INR", money2(value(m))
+			if !agreed && open {
+				m["diff_value"] = "0.00"
+			} else {
+				delete(m, "diff_value")
+			}
+			st[f] = m
+		}
+		if version != "2.0.0" {
+			st["collector_status"] = settlementStatus(st)
 		}
 		switch {
-		case st.Status == "SETTLED" && st.SettlementRefNo == "" && view.reference != "":
-			st.SettlementRefNo = view.reference
-		case st.Status == "PENDING" || st.Status == "TO_BE_INITIATED":
-			if st.DueDate == "" {
-				st.DueDate = due.In(ist).Format("2006-01-02")
+		case !agreed && open && !adjusted:
+			// The whole difference sits on the first open settlement, so the settlements still add up to our figure.
+			amount := st["amount"].(map[string]any)
+			amount["value"] = money2(math.Max(value(amount)+diff, 0))
+			amount["diff_value"] = money2(math.Abs(diff))
+			st["remarks"] = map[string]any{"short_desc": "Amount mismatch",
+				"long_desc": "Receiver books show INR " + money2(view.amount) + " for this order, INR " + money2(math.Abs(diff)) + " different from the recon"}
+			adjusted = true
+		case agreed && open:
+			if _, ok := st["due_date"]; !ok {
+				st["due_date"] = due.In(ist).Format("2006-01-02")
+			}
+			st["remarks"] = map[string]any{"short_desc": "Recon accord", "long_desc": "Matches receiver books; settle on the due date"}
+		case agreed && settlementStatus(st) == "SETTLED":
+			if _, ok := st["settlement_ref_no"]; !ok && view.reference != "" {
+				st["settlement_ref_no"] = view.reference
 			}
 		}
-		st.UpdatedAt = stamp(now)
-		in.Settlements[i] = st
+		if adj, ok := st["adjustment_amount"].([]any); ok {
+			for _, a := range adj {
+				if m, ok := a.(map[string]any); ok {
+					m["diff_value"] = "0.00"
+				}
+			}
+		}
+		st["updated_at"] = stamp(now)
 	}
-	out.Settlements = in.Settlements
-	return out, nil
+	return agreed
 }
 
 // answerRecon is the queued work: compare every order and send /on_recon.
@@ -217,28 +233,6 @@ func (s *Service) answerRecon(ctx context.Context, raw json.RawMessage) error {
 	}
 	c := req.Context
 	now := s.now()
-	orders := make([]rsfOrder, 0, len(req.Message.Orders))
-	for _, o := range req.Message.Orders {
-		answered, err := s.answerOrder(ctx, c.BapID, o, now)
-		if err != nil {
-			return err
-		}
-		orders = append(orders, answered)
-		// A settled order the buyer app agrees with closes our receivable too.
-		if *answered.ReconAccord {
-			for _, st := range o.Settlements {
-				if st.Status == "SETTLED" && st.SettlementRefNo != "" {
-					if _, err := s.pool.Exec(ctx, `
-						UPDATE logistics_settlements x SET receivable_status = 'received', received_ref = $3, received_at = now()
-						FROM logistics_orders o WHERE o.id = x.order_id AND o.bap_id = $1 AND o.order_id = $2 AND x.receivable_status = 'expected'`,
-						c.BapID, o.ID, st.SettlementRefNo); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-
 	reply := c
 	reply.Action = "on_recon"
 	reply.BppID, reply.BppURI = s.cfg.SubscriberID, s.rsfURL()
@@ -249,8 +243,40 @@ func (s *Service) answerRecon(ctx context.Context, raw json.RawMessage) error {
 	if reply.TTL == "" {
 		reply.TTL = "P1D"
 	}
-	body := map[string]any{"context": reply, "message": map[string]any{"orders": orders}}
-	return s.send(ctx, requestContext{BapID: c.BapID, BapURI: c.BapURI, TransactionID: c.TransactionID, MessageID: c.MessageID}, "on_recon", body)
+	to := requestContext{BapID: c.BapID, BapURI: c.BapURI, TransactionID: c.TransactionID, MessageID: c.MessageID}
+
+	views := make([]ourView, len(req.Message.Orders))
+	for i, order := range req.Message.Orders {
+		id, _ := order["id"].(string)
+		view, err := s.ourView(ctx, c.BapID, id)
+		if err != nil {
+			return err
+		}
+		if !view.found {
+			return s.send(ctx, to, "on_recon", map[string]any{"context": reply,
+				"error": map[string]any{"code": "70030", "message": "Invalid Order Id"}})
+		}
+		views[i] = view
+	}
+	for i, order := range req.Message.Orders {
+		if !s.answerOrder(order, views[i], c.Version, now) {
+			continue
+		}
+		// A settled order the buyer app agrees with closes our receivable too.
+		id, _ := order["id"].(string)
+		settlements, _ := order["settlements"].([]any)
+		for _, raw := range settlements {
+			st, _ := raw.(map[string]any)
+			if ref, _ := st["settlement_ref_no"].(string); settlementStatus(st) == "SETTLED" && ref != "" {
+				if _, err := s.pool.Exec(ctx, `
+					UPDATE logistics_settlements x SET receivable_status = 'received', received_ref = $2, received_at = now()
+					FROM logistics_orders o WHERE o.id = x.order_id AND o.order_id = $1 AND x.receivable_status = 'expected'`, id, ref); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return s.send(ctx, to, "on_recon", map[string]any{"context": reply, "message": map[string]any{"orders": req.Message.Orders}})
 }
 
 // rsfURL is where buyer apps reach our reconciliation endpoint.
