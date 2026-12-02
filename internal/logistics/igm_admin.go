@@ -3,7 +3,6 @@ package logistics
 import (
 	"context"
 	"crypto/subtle"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,9 +21,6 @@ import (
 	"github.com/omni/ride/internal/platform/jobs"
 )
 
-//go:embed complaints.html
-var complaintsPage []byte
-
 const (
 	jobIssuePush  = "logistics_issue_push"
 	minAdminToken = 32
@@ -33,17 +29,12 @@ const (
 // Resolutions we offer on a delivery.
 var offerable = []string{"REFUND", "NO_ACTION", "CANCEL", "RETURN"}
 
-// MountComplaints serves the complaints desk. It stays off until a long enough admin token is set.
+// MountComplaints serves the API behind the complaints desk, which lives in the web admin. It stays off
+// until a long enough admin token is set, and every call must carry that token.
 func (s *Service) MountComplaints(r chi.Router) {
 	if len(s.cfg.AdminToken) < minAdminToken {
 		return
 	}
-	r.Get("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
-		_, _ = w.Write(complaintsPage)
-	})
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.requireAdmin)
 		r.Get("/", s.listIssues)
