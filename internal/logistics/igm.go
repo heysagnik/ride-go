@@ -135,6 +135,9 @@ func (s *Service) ourActor() map[string]any {
 
 // issue records a complaint or its next step and acknowledges it.
 func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, error) {
+	if isIssueV1(env.Message) {
+		return s.issueV1(ctx, env)
+	}
 	f, doc, err := parseIssue(env.Message)
 	if err != nil {
 		return nil, err
@@ -383,6 +386,13 @@ func (s *Service) issueStatus(ctx context.Context, env envelope) (map[string]any
 	id := msg.IssueID
 	if id == "" {
 		id = msg.Issue.ID
+	}
+	old, err := s.storedIssueV1(ctx, env.Context.BapID, id)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil {
+		return s.issueStatusV1(ctx, env.Context, old), nil
 	}
 	current, err := s.renderIssue(ctx, env.Context.BapID, id)
 	if err != nil {

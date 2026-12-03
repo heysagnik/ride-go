@@ -36,7 +36,7 @@ func init() {
 	}
 }
 
-var ist =time.FixedZone("IST", 5*3600+1800)
+var ist = time.FixedZone("IST", 5*3600+1800)
 
 func served(p geo.Point) bool {
 	for _, a := range serviceAreas {
