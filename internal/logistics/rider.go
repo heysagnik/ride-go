@@ -258,9 +258,12 @@ func (b *advanceBody) Validate() []httpx.FieldError {
 	errs.Require(b.State != "", "state", "state is required")
 	if b.Reason == "" {
 		b.Reason = reasonBuyerNotFound
+		if b.State == stateCancelled {
+			b.Reason = reasonPickupFailed
+		}
 	}
-	errs.Require(slices.Contains([]string{reasonBuyerNotFound, reasonBuyerRefused, reasonWrongAddress, reasonCannotDeliver}, b.Reason),
-		"reason", "reason must be one of 126, 127, 128, 130")
+	errs.Require(slices.Contains([]string{reasonBuyerNotFound, reasonBuyerRefused, reasonWrongAddress, reasonCannotDeliver, reasonPickupFailed}, b.Reason),
+		"reason", "reason must be one of 106, 126, 127, 128, 130")
 	return errs
 }
 
@@ -308,9 +311,10 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE logistics_orders SET state = $3, returning_goods = returning_goods OR $4,
 			return_charge = CASE WHEN $4 THEN $5 ELSE return_charge END,
-			cancelled_by = CASE WHEN $4 THEN COALESCE(cancelled_by, $6) ELSE cancelled_by END,
-			cancel_reason = CASE WHEN $4 THEN COALESCE(cancel_reason, $7) ELSE cancel_reason END, updated_at = now()
-		WHERE id = $1 AND state = $2`, id, state, body.State, body.State == stateReturning, back, s.cfg.SubscriberID, body.Reason)
+			cancelled_by = CASE WHEN $4 OR $8 THEN COALESCE(cancelled_by, $6) ELSE cancelled_by END,
+			cancel_reason = CASE WHEN $4 OR $8 THEN COALESCE(cancel_reason, $7) ELSE cancel_reason END,
+			updated_at = now()
+		WHERE id = $1 AND state = $2`, id, state, body.State, body.State == stateReturning, back, s.cfg.SubscriberID, body.Reason, body.State == stateCancelled)
 	if err != nil {
 		httpx.WriteErr(w, err)
 		return
@@ -322,7 +326,7 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 	s.recordTime(ctx, id, body.State)
 	// A return cancels the forward delivery, so the buyer hears about it as a cancellation.
 	callback := "on_status"
-	if body.State == stateReturning {
+	if body.State == stateReturning || body.State == stateCancelled {
 		callback = "on_cancel"
 	}
 	// Arriving at the drop is visible through status, but is not pushed: the network's flows do not expect it.

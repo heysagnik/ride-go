@@ -13,10 +13,11 @@ import (
 
 // Issue and grievance management (IGM 2.0): a buyer app complains about a delivery and we answer.
 const (
-	issueProcessing = "PROCESSING"
-	issueClosed     = "CLOSED"
-	issueResolved   = "RESOLVED"
-	issueGrievance  = "GRIEVANCE"
+	issueProcessing    = "PROCESSING"
+	issueClosed        = "CLOSED"
+	issueResolved      = "RESOLVED"
+	issueGrievance     = "GRIEVANCE"
+	issueGrievanceWire = "GREVIENCE"
 
 	ourActorID = "OMNI-NP"
 
@@ -183,6 +184,9 @@ func (s *Service) issue(ctx context.Context, env envelope) (map[string]any, erro
 		}
 	case f.Status == issueResolved:
 		status = issueResolved
+	}
+	if f.Level == issueGrievanceWire {
+		f.Level = issueGrievance
 	}
 	if level == issueGrievance || code == "ESCALATED" {
 		level = issueGrievance
@@ -357,6 +361,10 @@ func (s *Service) renderIssue(ctx context.Context, bapID, issueID string) (map[s
 	}
 	doc["actors"], doc["respondent_ids"] = actors, respondents
 	doc["actions"], doc["last_action_id"] = actions, last
+	if level == issueGrievance {
+		// IGM 2.0.0 spells the grievance level this way, and the network validates against it.
+		level = issueGrievanceWire
+	}
 	doc["status"], doc["level"] = status, level
 	doc["updated_at"] = stamp(s.now())
 	return doc, nil

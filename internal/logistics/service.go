@@ -175,7 +175,8 @@ func (s *Service) inbound(action string) http.HandlerFunc {
 			INSERT INTO ondc_messages (transaction_id, message_id, bap_id, direction, action, payload, signature_valid)
 			VALUES ($1, $2, $3, 'in', $4, $5, true) ON CONFLICT DO NOTHING`, c.TransactionID, c.MessageID, c.BapID, action, body)
 		if err == nil && inserted.RowsAffected() == 1 {
-			err = s.queue.Enqueue(ctx, jobProcess, json.RawMessage(body), jobs.Options{MaxAttempts: 8})
+			// Answer a moment later so the buyer app has recorded our ACK before the on_* call arrives.
+			err = s.queue.Enqueue(ctx, jobProcess, json.RawMessage(body), jobs.Options{MaxAttempts: 8, RunAt: s.now().Add(2 * time.Second)})
 		}
 		if err != nil {
 			slog.Error("logistics accept", "err", err)

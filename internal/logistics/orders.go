@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/omni/ride/internal/platform/db"
@@ -74,13 +76,24 @@ func (s *Service) serviceable(ctx context.Context, f fulfillment) (trip, error) 
 	if t.pickup, err = parseGPS(f.Start.Location.GPS); err != nil || !served(t.pickup) {
 		return t, refuse(codePickupUnserved, "pickup location is not serviceable")
 	}
-	if t.drop, err = parseGPS(f.End.Location.GPS); err != nil || !served(t.drop) {
+	// A FIFO search names no drop yet: price it on the buyer's stated motorable distance.
+	fifo := strings.EqualFold(f.Type, "FIFO") && f.End.Location.GPS == ""
+	if fifo {
+		t.drop = t.pickup
+	} else if t.drop, err = parseGPS(f.End.Location.GPS); err != nil || !served(t.drop) {
 		return t, refuse(codeDropUnserved, "drop location is not serviceable")
 	}
 	if !openAt(s.cfg, s.now()) {
 		return t, refuse(codeNoRider, "deliveries are closed at this hour")
 	}
-	t.distanceKm = math.Round(s.maps.Route(ctx, t.pickup, t.drop).DistanceKm*100) / 100
+	if fifo {
+		t.distanceKm = 3
+		if d, err := strconv.ParseFloat(tagValue(f.Tags, "fulfill_request", "motorable_distance"), 64); err == nil && d > 0 {
+			t.distanceKm = d
+		}
+	} else {
+		t.distanceKm = math.Round(s.maps.Route(ctx, t.pickup, t.drop).DistanceKm*100) / 100
+	}
 	if t.distanceKm > s.cfg.MaxDistanceKm {
 		return t, refuse(codeDropUnserved, "distance is beyond the serviceable limit")
 	}
@@ -145,7 +158,7 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 			"categories": []any{map[string]any{"id": categoryImmediate, "time": tat(now)}},
 			"fulfillments": []any{
 				map[string]any{
-					"id": fulfillForth, "type": "Delivery",
+					"id": fulfillForth, "type": fulfilmentType(in.Fulfillment.Type),
 					"start": map[string]any{"time": map[string]string{"duration": "PT15M"}},
 					"tags": []any{map[string]any{"code": "distance", "list": []any{
 						map[string]string{"code": "motorable_distance_type", "value": "kilometer"},
@@ -265,6 +278,9 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 	f := o.Fulfillments[0]
 	pickup, err1 := parseGPS(f.Start.Location.GPS)
 	drop, err2 := parseGPS(f.End.Location.GPS)
+	if strings.EqualFold(f.Type, "FIFO") && f.End.Location.GPS == "" {
+		drop, err2 = pickup, nil // FIFO orders name no drop; the quote priced the pickup alone
+	}
 	if err1 != nil || err2 != nil || geo.DistanceKm(pickup, from) > 0.1 || geo.DistanceKm(drop, to) > 0.1 ||
 		normalisePrice(o.Quote.Price.Value) != inr(quoted).Value {
 		return nil, refuse(codeInvalidOrder, "order does not match the quote")
@@ -325,4 +341,12 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 		return nil, err
 	}
 	return s.render(ctx, created)
+}
+
+// fulfilmentType echoes a FIFO request's type and otherwise answers with a plain delivery.
+func fulfilmentType(asked string) string {
+	if strings.EqualFold(asked, "FIFO") {
+		return "FIFO"
+	}
+	return "Delivery"
 }

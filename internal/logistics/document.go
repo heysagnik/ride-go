@@ -1,6 +1,7 @@
 package logistics
 
 import (
+	"strings"
 	"context"
 	"log/slog"
 	"time"
@@ -31,6 +32,16 @@ func complete(order, first map[string]any) {
 	fill(object(order, "provider"), "id", providerID)
 	fill(object(object(first, "start"), "location"), "id", pickupLocationID)
 	fill(object(order, "payment"), "collected_by", "BPP")
+	// A FIFO order names no drop; the rider returns to the store, so the pickup stands in for it.
+	if t, _ := first["type"].(string); strings.EqualFold(t, "FIFO") {
+		end := object(first, "end")
+		if loc := object(end, "location"); loc["gps"] == nil || loc["gps"] == "" {
+			end["location"] = object(first, "start")["location"]
+			if c, ok := object(first, "start")["contact"]; ok {
+				fill(end, "contact", c)
+			}
+		}
+	}
 }
 
 // annotate adds what depends on how far the order has got.

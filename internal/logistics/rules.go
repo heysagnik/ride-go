@@ -2,7 +2,9 @@
 package logistics
 
 import (
+	"fmt"
 	"math"
+	"os"
 	"slices"
 	"time"
 
@@ -24,7 +26,17 @@ var serviceAreas = []area{
 	{"Begur", geo.Point{Lat: 12.8770, Lng: 77.6330}, 3},
 }
 
-var ist = time.FixedZone("IST", 5*3600+1800)
+// LOGISTICS_TEST_AREA ("lat,lng,radiusKm") adds a temporary area for ONDC Workbench runs, whose
+// default addresses lie outside Bengaluru. Set only while a test window is open.
+func init() {
+	var a area
+	if _, err := fmt.Sscanf(os.Getenv("LOGISTICS_TEST_AREA"), "%f,%f,%f", &a.centre.Lat, &a.centre.Lng, &a.radiusKm); err == nil && a.radiusKm > 0 {
+		a.name = "Workbench test area"
+		serviceAreas = append(serviceAreas, a)
+	}
+}
+
+var ist =time.FixedZone("IST", 5*3600+1800)
 
 func served(p geo.Point) bool {
 	for _, a := range serviceAreas {

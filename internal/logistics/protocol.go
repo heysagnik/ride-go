@@ -36,6 +36,8 @@ const (
 	reasonBuyerRefused  = "127"
 	reasonWrongAddress  = "128"
 	reasonCannotDeliver = "130"
+	// reasonPickupFailed: the rider could not collect the parcel (not ready, or the store closed).
+	reasonPickupFailed = "106"
 )
 
 type requestContext struct {
@@ -77,6 +79,7 @@ type tag struct {
 
 type fulfillment struct {
 	ID    string `json:"id"`
+	Type  string `json:"type"`
 	Start stop   `json:"start"`
 	End   stop   `json:"end"`
 	Tags  []tag  `json:"tags"`

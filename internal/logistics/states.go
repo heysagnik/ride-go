@@ -20,8 +20,8 @@ const (
 
 // moves lists what a rider may do next from each state.
 var moves = map[string][]string{
-	stateAssigned:       {stateAtPickup},
-	stateAtPickup:       {statePickedUp},
+	stateAssigned:       {stateAtPickup, stateCancelled},
+	stateAtPickup:       {statePickedUp, stateCancelled},
 	statePickedUp:       {stateOutForDelivery},
 	stateOutForDelivery: {stateAtDelivery, stateReturning},
 	stateAtDelivery:     {stateDelivered, stateReturning},
@@ -37,6 +37,9 @@ func collected(state string) bool {
 
 func orderState(state string, cancelled bool) string {
 	switch {
+	// Goods on their way back keep the order open until they reach the sender.
+	case state == stateReturning:
+		return "In-progress"
 	case cancelled:
 		return "Cancelled"
 	case state == stateDelivered || state == stateReturned || state == stateDisposed:
