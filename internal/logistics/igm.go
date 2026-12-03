@@ -364,10 +364,6 @@ func (s *Service) renderIssue(ctx context.Context, bapID, issueID string) (map[s
 	}
 	doc["actors"], doc["respondent_ids"] = actors, respondents
 	doc["actions"], doc["last_action_id"] = actions, last
-	if level == issueGrievance {
-		// IGM 2.0.0 spells the grievance level this way, and the network validates against it.
-		level = issueGrievanceWire
-	}
 	doc["status"], doc["level"] = status, level
 	doc["updated_at"] = stamp(s.now())
 	return doc, nil
