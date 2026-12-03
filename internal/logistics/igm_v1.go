@@ -61,6 +61,28 @@ func (s *Service) issueV1(ctx context.Context, env envelope) (map[string]any, er
 		return nil, nil
 	}
 	now := stamp(s.now())
+	// The network expects a status update of our own straight after the acknowledgement.
+	c, issue := env.Context, msg.Issue
+	time.AfterFunc(3*time.Second, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		at := stamp(s.now())
+		reply := c
+		reply.Action = "on_issue_status"
+		reply.BppID, reply.BppURI = s.cfg.SubscriberID, s.cfg.SubscriberURL
+		reply.MessageID = uuid.NewString()
+		reply.Timestamp = at
+		reply.TTL = "PT30S"
+		body := map[string]any{"context": reply, "message": map[string]any{"issue": map[string]any{
+			"id":            issue.ID,
+			"issue_actions": map[string]any{"respondent_actions": []any{s.respondentV1(issueProcessing, issueAcknowledgedText, now)}},
+			"created_at":    issue.CreatedAt,
+			"updated_at":    at,
+		}}}
+		if err := s.send(ctx, c, "on_issue_status", body); err != nil {
+			slog.Error("send issue status", "issue", issue.ID, "err", err)
+		}
+	})
 	return map[string]any{"issue": map[string]any{
 		"id":            msg.Issue.ID,
 		"issue_actions": map[string]any{"respondent_actions": []any{s.respondentV1(issueProcessing, issueAcknowledgedText, now)}},
