@@ -354,7 +354,8 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	if want := fmt.Sprintf("%.2f", fee*1.5); owed(cancelled) != want {
 		t.Fatalf("cancelled after pickup should owe %s, got %s", want, owed(cancelled))
 	}
-	if cancelled["state"] != "Cancelled" || len(cancelled["fulfillments"].([]any)) != 2 {
+	// The order stays open while the goods travel back to the sender.
+	if cancelled["state"] != "In-progress" || len(cancelled["fulfillments"].([]any)) != 2 {
 		t.Fatalf("return to origin: %v", cancelled)
 	}
 	move("RTO-Delivered", "", 200)
@@ -372,7 +373,7 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	move("Out-for-delivery", "", 200)
 	move("RTO-Initiated", "", 200)
 	failed := until("on_cancel", "RTO")
-	if failed["cancellation"] == nil || failed["state"] != "Cancelled" {
+	if failed["cancellation"] == nil || failed["state"] != "In-progress" {
 		t.Fatalf("undeliverable order: %v", failed)
 	}
 	if reason := failed["cancellation"].(map[string]any)["reason"].(map[string]any)["id"]; reason != "126" {
