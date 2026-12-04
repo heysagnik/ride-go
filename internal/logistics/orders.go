@@ -132,10 +132,10 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 	if in.Payment.Type == "ON-ORDER" {
 		return nil, refuse(codeBadRequest, "payment on order is not offered")
 	}
-	category := categoryImmediate
-	if in.Category.ID == categoryInstant {
-		category = categoryInstant
-	}
+	collect := normalisePrice(in.Payment.Collection)
+	cod := collect != "" && collect != "0.00"
+	// The catalogue answers under the category asked for; all of them are served the same way.
+	category := in.Category.ID
 	if in.Payload.Dangerous || in.Payload.Weight.kilograms() > s.cfg.MaxWeightKg {
 		return nil, refuse(codeTooHeavy, "package is not accepted")
 	}
@@ -150,14 +150,18 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 		if id == itemReturn {
 			kind = "rto"
 		}
-		return map[string]any{
+		entry := map[string]any{
 			"id": id, "parent_item_id": parent, "category_id": category, "fulfillment_id": fulfill,
 			"descriptor": map[string]string{"code": "P2P", "name": name, "short_desc": name, "long_desc": name},
 			"price":      inr(price), "time": tat(now),
-			"tags": []any{map[string]any{"code": "type", "list": []any{map[string]string{"code": "type", "value": kind}}}},
 		}
+		// Buyers booking cash on delivery read each item's type; other searches must not carry it.
+		if cod {
+			entry["tags"] = []any{map[string]any{"code": "type", "list": []any{map[string]string{"code": "type", "value": kind}}}}
+		}
+		return entry
 	}
-	return map[string]any{"catalog": map[string]any{
+	catalog := map[string]any{"catalog": map[string]any{
 		"bpp/descriptor": map[string]any{"name": "Omni", "tags": []any{map[string]any{"code": "bpp_terms", "list": []any{
 			map[string]string{"code": "static_terms", "value": ""},
 			map[string]string{"code": "static_terms_new", "value": s.cfg.StaticTermsURL},
@@ -182,7 +186,12 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 				item(itemReturn, itemForward, fulfillReturn, "Return to origin", math.Round(t.fee*s.cfg.ReturnPercent)/100),
 			},
 		}},
-	}}, nil
+	}}
+	if cod {
+		providers := catalog["catalog"].(map[string]any)["bpp/providers"].([]any)
+		providers[0].(map[string]any)["tags"] = providerTags(cod)
+	}
+	return catalog, nil
 }
 
 func (s *Service) quote(total float64) map[string]any {
@@ -354,8 +363,18 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 }
 
 // fulfilmentType echoes a FIFO request's type and otherwise answers with a plain delivery.
+// providerTags confirms to a buyer asking for cash on delivery that this provider collects it.
+func providerTags(cod bool) []any {
+	if !cod {
+		return nil
+	}
+	return []any{map[string]any{"code": "special_req", "list": []any{map[string]string{"code": "cod_order", "value": "yes"}}}}
+}
+
 // openDrop reports whether an order of this fulfillment type may be booked before its drop is known.
-func openDrop(kind string) bool { return strings.EqualFold(kind, "FIFO") || strings.EqualFold(kind, "Batch") }
+func openDrop(kind string) bool {
+	return strings.EqualFold(kind, "FIFO") || strings.EqualFold(kind, "Batch")
+}
 
 func fulfilmentType(asked string) string {
 	for _, kind := range []string{"FIFO", "Batch"} {
