@@ -146,10 +146,15 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 
 	now := s.now()
 	item := func(id, parent, fulfill, name string, price float64) map[string]any {
+		kind := "base"
+		if id == itemReturn {
+			kind = "rto"
+		}
 		return map[string]any{
 			"id": id, "parent_item_id": parent, "category_id": category, "fulfillment_id": fulfill,
 			"descriptor": map[string]string{"code": "P2P", "name": name, "short_desc": name, "long_desc": name},
 			"price":      inr(price), "time": tat(now),
+			"tags": []any{map[string]any{"code": "type", "list": []any{map[string]string{"code": "type", "value": kind}}}},
 		}
 	}
 	return map[string]any{"catalog": map[string]any{
