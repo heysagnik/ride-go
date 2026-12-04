@@ -32,8 +32,23 @@ func complete(order, first map[string]any) {
 	fill(object(order, "provider"), "id", providerID)
 	fill(object(object(first, "start"), "location"), "id", pickupLocationID)
 	fill(object(order, "payment"), "collected_by", "BPP")
-	// A FIFO order names no drop; the rider returns to the store, so the pickup stands in for it.
-	if t, _ := first["type"].(string); strings.EqualFold(t, "FIFO") {
+	// A FIFO or batch order may name no drop yet; until the buyer gives one, the pickup stands in for it.
+	// A batch booking may come with an unnamed fulfillment and items not linked to it.
+	if id, _ := first["id"].(string); id == "" {
+		first["id"] = fulfillForth
+	}
+	items, _ := order["items"].([]any)
+	for _, entry := range items {
+		if item, ok := entry.(map[string]any); ok && (item["fulfillment_id"] == nil || item["fulfillment_id"] == "") && item["fulfillment_ids"] == nil {
+			item["fulfillment_id"] = first["id"]
+		}
+	}
+	t, _ := first["type"].(string)
+	// A batch booking becomes ordinary deliveries once confirmed: the network reads the drop from Delivery fulfillments.
+	if strings.EqualFold(t, "Batch") {
+		first["type"] = "Delivery"
+	}
+	if openDrop(t) {
 		end := object(first, "end")
 		if loc := object(end, "location"); loc["gps"] == nil || loc["gps"] == "" {
 			end["location"] = object(first, "start")["location"]

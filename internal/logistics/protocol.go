@@ -15,6 +15,8 @@ const (
 	categoryImmediate = "Immediate Delivery"
 	categoryExpress   = "Express Delivery"
 	categoryStandard  = "Standard Delivery"
+	// categoryInstant is quick commerce: riders booked in a batch for a store's orders.
+	categoryInstant = "Instant Delivery"
 
 	providerID    = "P1"
 	itemForward   = "I1"

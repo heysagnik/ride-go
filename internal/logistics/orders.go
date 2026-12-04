@@ -77,7 +77,7 @@ func (s *Service) serviceable(ctx context.Context, f fulfillment) (trip, error) 
 		return t, refuse(codePickupUnserved, "pickup location is not serviceable")
 	}
 	// A FIFO search names no drop yet: price it on the buyer's stated motorable distance.
-	fifo := strings.EqualFold(f.Type, "FIFO") && f.End.Location.GPS == ""
+	fifo := openDrop(f.Type) && f.End.Location.GPS == ""
 	if fifo {
 		t.drop = t.pickup
 	} else if t.drop, err = parseGPS(f.End.Location.GPS); err != nil || !served(t.drop) {
@@ -124,12 +124,17 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 	}
 	in := msg.Intent
 	switch in.Category.ID {
-	case categoryImmediate, categoryExpress, categoryStandard:
+	case categoryImmediate, categoryExpress, categoryStandard, categoryInstant:
 	default:
 		return nil, refuse(codeBadRequest, "category is not offered")
 	}
-	if cod := normalisePrice(in.Payment.Collection); in.Payment.Type == "ON-ORDER" || (cod != "" && cod != "0.00") {
-		return nil, refuse(codeBadRequest, "cash on delivery is not offered")
+	// Cash on delivery is collected by the rider and settled with the seller; paying when ordering is not offered.
+	if in.Payment.Type == "ON-ORDER" {
+		return nil, refuse(codeBadRequest, "payment on order is not offered")
+	}
+	category := categoryImmediate
+	if in.Category.ID == categoryInstant {
+		category = categoryInstant
 	}
 	if in.Payload.Dangerous || in.Payload.Weight.kilograms() > s.cfg.MaxWeightKg {
 		return nil, refuse(codeTooHeavy, "package is not accepted")
@@ -142,7 +147,7 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 	now := s.now()
 	item := func(id, parent, fulfill, name string, price float64) map[string]any {
 		return map[string]any{
-			"id": id, "parent_item_id": parent, "category_id": categoryImmediate, "fulfillment_id": fulfill,
+			"id": id, "parent_item_id": parent, "category_id": category, "fulfillment_id": fulfill,
 			"descriptor": map[string]string{"code": "P2P", "name": name, "short_desc": name, "long_desc": name},
 			"price":      inr(price), "time": tat(now),
 		}
@@ -155,7 +160,7 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 		"bpp/providers": []any{map[string]any{
 			"id":         providerID,
 			"descriptor": map[string]string{"name": "Omni", "short_desc": "Bike delivery", "long_desc": "Bike delivery in South Bengaluru"},
-			"categories": []any{map[string]any{"id": categoryImmediate, "time": tat(now)}},
+			"categories": []any{map[string]any{"id": category, "time": tat(now)}},
 			"fulfillments": []any{
 				map[string]any{
 					"id": fulfillForth, "type": fulfilmentType(in.Fulfillment.Type),
@@ -278,7 +283,7 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 	f := o.Fulfillments[0]
 	pickup, err1 := parseGPS(f.Start.Location.GPS)
 	drop, err2 := parseGPS(f.End.Location.GPS)
-	if strings.EqualFold(f.Type, "FIFO") && f.End.Location.GPS == "" {
+	if openDrop(f.Type) && f.End.Location.GPS == "" {
 		drop, err2 = pickup, nil // FIFO orders name no drop; the quote priced the pickup alone
 	}
 	if err1 != nil || err2 != nil || geo.DistanceKm(pickup, from) > 0.1 || geo.DistanceKm(drop, to) > 0.1 ||
@@ -344,9 +349,14 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 }
 
 // fulfilmentType echoes a FIFO request's type and otherwise answers with a plain delivery.
+// openDrop reports whether an order of this fulfillment type may be booked before its drop is known.
+func openDrop(kind string) bool { return strings.EqualFold(kind, "FIFO") || strings.EqualFold(kind, "Batch") }
+
 func fulfilmentType(asked string) string {
-	if strings.EqualFold(asked, "FIFO") {
-		return "FIFO"
+	for _, kind := range []string{"FIFO", "Batch"} {
+		if strings.EqualFold(asked, kind) {
+			return kind
+		}
 	}
 	return "Delivery"
 }
