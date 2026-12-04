@@ -386,9 +386,16 @@ func TestLogisticsQuoteAndBook(t *testing.T) {
 	// A parcel the buyer does not want back is disposed of, with no return charge.
 	orderID = "LO-" + uuid.NewString()
 	confirm(price)
-	if err := e.pool.QueryRow(ctx, `UPDATE logistics_orders SET return_to_origin = false WHERE bap_id = $1 AND order_id = $2 RETURNING id::text`,
-		bapID, orderID).Scan(&deliveryID); err != nil {
-		t.Fatal(err)
+	// Replies are sent a moment after the request, so the order may not be stored yet.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		err := e.pool.QueryRow(ctx, `UPDATE logistics_orders SET return_to_origin = false WHERE bap_id = $1 AND order_id = $2 RETURNING id::text`,
+			bapID, orderID).Scan(&deliveryID)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
 	}
 	api("POST", "/jobs/"+deliveryID+"/accept", "", 200)
 	move("At-pickup", "", 200)
