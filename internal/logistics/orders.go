@@ -198,6 +198,9 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 		providers := catalog["catalog"].(map[string]any)["bpp/providers"].([]any)
 		providers[0].(map[string]any)["tags"] = providerTags(cod)
 	}
+	if features := lspFeatures(cod, in.Payment.Type == paymentOnOrder); features != nil {
+		catalog["catalog"].(map[string]any)["tags"] = features
+	}
 	return catalog, nil
 }
 
@@ -408,6 +411,21 @@ func providerTags(cod bool) []any {
 		return nil
 	}
 	return []any{map[string]any{"code": "special_req", "list": []any{map[string]string{"code": "cod_order", "value": "yes"}}}}
+}
+
+// lspFeatures declares the optional network features this search asked for, by their ONDC codes.
+func lspFeatures(cod, onOrder bool) []any {
+	var list []any
+	if cod {
+		list = append(list, map[string]string{"code": "008", "value": "yes"}) // cash on delivery
+	}
+	if onOrder {
+		list = append(list, map[string]string{"code": "00D", "value": "yes"}) // prepaid
+	}
+	if list == nil {
+		return nil
+	}
+	return []any{map[string]any{"code": "lsp_features", "list": list}}
 }
 
 // openDrop reports whether an order of this fulfillment type may be booked before its drop is known.
