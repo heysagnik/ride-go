@@ -251,6 +251,9 @@ type advanceBody struct {
 	Code  string `json:"code"`
 	// Reason says why a delivery failed; it defaults to the buyer not being found.
 	Reason string `json:"reason"`
+	// ProofURL is a photo of the parcel, given when collecting or handing it over.
+	ProofURL   string `json:"proofUrl"`
+	ReceivedBy string `json:"receivedBy"`
 }
 
 func (b *advanceBody) Validate() []httpx.FieldError {
@@ -264,6 +267,11 @@ func (b *advanceBody) Validate() []httpx.FieldError {
 	}
 	errs.Require(slices.Contains([]string{reasonBuyerNotFound, reasonBuyerRefused, reasonWrongAddress, reasonCannotDeliver, reasonPickupFailed}, b.Reason),
 		"reason", "reason must be one of 106, 126, 127, 128, 130")
+	if b.ProofURL != "" {
+		errs.Require(proofType(b.ProofURL) != "", "proofUrl", "proofUrl must be an https link to a jpg, png or webp image")
+		errs.Require(b.State == statePickedUp || b.State == stateDelivered, "proofUrl", "a photo goes with pickup or delivery")
+	}
+	errs.Require(len(b.ReceivedBy) <= 100, "receivedBy", "receivedBy is too long")
 	return errs
 }
 
@@ -324,13 +332,22 @@ func (s *Service) advance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordTime(ctx, id, body.State)
+	if body.State == stateCancelled {
+		s.refundUnused(ctx, id)
+	}
+	proved := body.ProofURL != "" && s.saveProof(ctx, id, body)
 	// A return cancels the forward delivery, so the buyer hears about it as a cancellation.
 	callback := "on_status"
 	if body.State == stateReturning || body.State == stateCancelled {
 		callback = "on_cancel"
 	}
 	// Arriving at the drop is visible through status, but is not pushed: the network's flows do not expect it.
-	if body.State != stateAtDelivery {
+	switch {
+	case proved:
+		// The buyer hears of the photo first, as an order update, and then of the new state.
+		s.announce(ctx, id, "on_update")
+		s.announceAfter(ctx, id, callback, 3*time.Second)
+	case body.State != stateAtDelivery:
 		s.announce(ctx, id, callback)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]string{"state": body.State})

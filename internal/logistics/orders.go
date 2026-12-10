@@ -3,6 +3,7 @@ package logistics
 import (
 	"context"
 	"encoding/json"
+	"github.com/jackc/pgx/v5"
 	"math"
 	"strconv"
 	"strings"
@@ -129,8 +130,14 @@ func (s *Service) search(ctx context.Context, env envelope) (map[string]any, err
 		return nil, refuse(codeBadRequest, "category is not offered")
 	}
 	// Cash on delivery is collected by the rider and settled with the seller; paying when ordering is not offered.
-	if in.Payment.Type == "ON-ORDER" {
-		return nil, refuse(codeBadRequest, "payment on order is not offered")
+	if in.Payment.Type == paymentOnOrder {
+		_, open, err := s.walletBalance(ctx, env.Context.BapID)
+		if err != nil {
+			return nil, err
+		}
+		if !open {
+			return nil, refuse(codeBadRequest, "payment on order needs a wallet with us")
+		}
 	}
 	collect := normalisePrice(in.Payment.Collection)
 	cod := collect != "" && collect != "0.00"
@@ -256,6 +263,17 @@ func (s *Service) initOrder(ctx context.Context, env envelope) (map[string]any, 
 		map[string]string{"code": "inline_check_for_rider", "value": "yes"},
 	}}}
 	complete(raw, first)
+	if prepaid(raw) {
+		balance, open, err := s.walletBalance(ctx, c.BapID)
+		if err != nil {
+			return nil, err
+		}
+		if !open {
+			return nil, refuse(codeBadRequest, "payment on order needs a wallet with us")
+		}
+		payment := object(raw, "payment")
+		payment["collected_by"], payment["tags"] = "BPP", walletTags(balance)
+	}
 	raw["quote"] = s.quote(t.fee)
 	raw["cancellation_terms"] = cancellationTerms(t.fee)
 	raw["tags"] = []any{s.terms()}
@@ -339,15 +357,36 @@ func (s *Service) confirm(ctx context.Context, env envelope) (map[string]any, er
 		return nil, err
 	}
 	var id string
-	err = s.pool.QueryRow(ctx, `
+	err = db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
 		INSERT INTO logistics_orders (bap_id, bap_uri, order_id, transaction_id, city, fee, distance_km,
 			pickup_lat, pickup_lng, drop_lat, drop_lng, pickup_code, drop_code, ready, track_token, document, return_to_origin)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (bap_id, order_id) DO UPDATE SET updated_at = now() RETURNING id::text`,
-		c.BapID, c.BapURI, o.ID, c.TransactionID, c.City, quoted, distance, pickup.Lat, pickup.Lng, drop.Lat, drop.Lng,
-		handoverCode(f.Start.Instructions.ShortDesc), handoverCode(f.End.Instructions.ShortDesc),
-		tagValue(f.Tags, "state", "ready_to_ship") == "yes", token, document,
-		tagValue(f.Tags, "rto_action", "return_to_origin") != "no").Scan(&id)
+			c.BapID, c.BapURI, o.ID, c.TransactionID, c.City, quoted, distance, pickup.Lat, pickup.Lng, drop.Lat, drop.Lng,
+			handoverCode(f.Start.Instructions.ShortDesc), handoverCode(f.End.Instructions.ShortDesc),
+			tagValue(f.Tags, "state", "ready_to_ship") == "yes", token, document,
+			tagValue(f.Tags, "rto_action", "return_to_origin") != "no").Scan(&id); err != nil {
+			return err
+		}
+		if !prepaid(raw) {
+			return nil
+		}
+		// Pay from the wallet in the same transaction, so an unpaid order is never stored.
+		left, err := debit(ctx, tx, c.BapID, id, quoted)
+		if err != nil {
+			return err
+		}
+		payment := object(raw, "payment")
+		payment["collected_by"], payment["status"], payment["tags"] = "BPP", paymentPaid, walletTags(left)
+		payment["params"] = map[string]string{"currency": "INR", "amount": inr(quoted).Value, "transaction_id": "WAL-" + id}
+		paid, err := json.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE logistics_orders SET document = $2 WHERE id = $1`, id, paid)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

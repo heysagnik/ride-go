@@ -30,6 +30,7 @@ type record struct {
 	pickedUpAt, deliveredAt                         *time.Time
 	returnToOrigin                                  bool
 	returnStartedAt, returnedAt                     *time.Time
+	pickupProof, deliveryProof                      []byte
 }
 
 func newToken() (string, error) {
@@ -46,11 +47,13 @@ func (s *Service) load(ctx context.Context, where string, args ...any) (*record,
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, bap_id, bap_uri, order_id, transaction_id, city, state, driver_id::text, fee::float8,
 			returning_goods, cancelled_by, cancel_reason, track_token, document, return_charge::float8, cancel_charge::float8,
-			created_at, picked_up_at, delivered_at, return_started_at, returned_at, return_to_origin
+			created_at, picked_up_at, delivered_at, return_started_at, returned_at, return_to_origin,
+			pickup_proof, delivery_proof
 		FROM logistics_orders WHERE `+where, args...).
 		Scan(&r.id, &r.bapID, &r.bapURI, &r.orderID, &r.transactionID, &r.city, &r.state, &r.driverID, &r.fee,
 			&r.returning, &r.cancelledBy, &r.reason, &r.token, &r.document, &r.returnCharge, &r.cancelCharge,
-			&r.created, &r.pickedUpAt, &r.deliveredAt, &r.returnStartedAt, &r.returnedAt, &r.returnToOrigin)
+			&r.created, &r.pickedUpAt, &r.deliveredAt, &r.returnStartedAt, &r.returnedAt, &r.returnToOrigin,
+			&r.pickupProof, &r.deliveryProof)
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -87,6 +90,7 @@ func (s *Service) render(ctx context.Context, r *record) (map[string]any, error)
 		first["tags"] = append(tags, returnEvent(r))
 	}
 	first["state"] = stateOf(code)
+	addProofs(first, r)
 	s.annotate(doc, first, r)
 
 	if r.driverID != nil {
@@ -127,6 +131,13 @@ type orderJob struct {
 	Action string `json:"action,omitempty"`
 	// Issue is the complaint an order update acts on.
 	Issue string `json:"issue,omitempty"`
+}
+
+// announceAfter is announce, held back so that an earlier callback arrives first.
+func (s *Service) announceAfter(ctx context.Context, id, action string, wait time.Duration) {
+	if err := s.queue.Enqueue(ctx, jobPush, orderJob{ID: id, Action: action}, jobs.Options{MaxAttempts: 8, RunAt: time.Now().Add(wait)}); err != nil {
+		slog.Error("queue logistics callback", "order", id, "err", err)
+	}
 }
 
 // announce queues an unsolicited callback telling the buyer how the order now stands.
@@ -175,6 +186,7 @@ func (s *Service) expire(ctx context.Context, raw json.RawMessage) error {
 		WHERE id = $1 AND state = $5 AND driver_id IS NULL AND searching_since <= now() - interval '9 minutes'`,
 		job.ID, stateCancelled, s.cfg.SubscriberID, reasonNoRider, stateSearching)
 	if err == nil && tag.RowsAffected() == 1 {
+		s.refundUnused(ctx, job.ID)
 		s.announce(ctx, job.ID, "on_cancel")
 	}
 	return err
@@ -253,6 +265,7 @@ func (s *Service) cancel(ctx context.Context, env envelope) (map[string]any, err
 			return nil, errors.New("order changed while cancelling")
 		}
 		s.recordTime(ctx, r.id, next)
+		s.refundUnused(ctx, r.id)
 		s.tellRider(ctx, r.driverID, "Delivery cancelled", next)
 		if r, err = s.load(ctx, "id = $1", r.id); err != nil {
 			return nil, err

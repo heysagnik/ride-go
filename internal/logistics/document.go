@@ -62,7 +62,10 @@ func complete(order, first map[string]any) {
 // annotate adds what depends on how far the order has got.
 func (s *Service) annotate(order, first map[string]any, r *record) {
 	complete(order, first)
-	object(order, "payment")["status"] = "NOT-PAID"
+	// A prepaid order was marked paid when it was confirmed; every other kind is settled later.
+	if !prepaid(order) {
+		object(order, "payment")["status"] = "NOT-PAID"
+	}
 
 	items, _ := order["items"].([]any)
 	for _, entry := range items {
